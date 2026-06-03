@@ -1,4 +1,4 @@
-# hermes-custom-dangerous-patterns
+# Hermes Agent - Custom Dangerous Patterns plugin
 
 > **⚠️ EXPERIMENTAL — USE AT YOUR OWN RISK**
 >
