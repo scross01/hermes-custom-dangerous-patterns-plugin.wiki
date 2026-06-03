@@ -46,6 +46,64 @@ allow_patterns:
 | `pattern` | Yes | Python regex (same flags as block patterns) |
 | `description` | No | Documentation-only label |
 
+## Deny Patterns
+
+Commands matching deny patterns are **blocked immediately without an approval prompt**. They are checked **before** allow and block patterns — deny wraps the original guard function and intercepts first. Useful for commands that should *never* be run without manual config changes.
+
+```yaml
+deny_patterns:
+  - pattern: '\bgit\s+push\s+--force\b'
+    description: 'Force git push'
+    examples:
+      - 'git push --force origin main'
+```
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `pattern` | Yes | Python regex (same flags as block patterns) |
+| `description` | Yes | Human-readable label shown in the block message |
+| `examples` | No | Documentation-only list of example commands |
+
+**Known limitation:** Deny patterns intercept before `--yolo`/`mode=off` checks inside the original guard function, so `--yolo` does **not** bypass deny patterns. This will be addressed in a future Hermes core integration (v0.5.0).
+
+## Additional Pattern Fields
+
+All pattern types (block, allow, deny) support these additional optional fields:
+
+| Field | Required | Type | Default | Description |
+|-------|----------|------|---------|-------------|
+| `enabled` | No | bool | `true` | Set `false` to temporarily disable a pattern without removing it |
+| `group` | No | string | `""` | Optional tag for categorization (e.g., `cloud`, `database`, `testing`) |
+| `protected` | No | bool | `false` | If `true`, the pattern regex is integrity-checked across sessions |
+
+## Directory Config Loading
+
+Instead of a single file, you can set your config path to a **directory**. The plugin loads all `*.yaml` files in alphabetical order and merges them:
+
+- Lists (`patterns`, `allow_patterns`, `deny_patterns`) are **extended** (appended)
+- Scalars override previous values
+
+This is useful for splitting configs by tool or team:
+
+```
+~/.hermes/custom-patterns.d/
+├── 10-cloud.yaml       # cloud CLI patterns
+├── 20-database.yaml     # database patterns
+└── 30-deployment.yaml   # deploy tool patterns
+```
+
+Set the directory path via `$HERMES_CUSTOM_PATTERNS_PATH` or symlink the config path to a directory.
+
+## Config Integrity
+
+Starting in v0.2.0, the plugin tracks configuration integrity across sessions:
+
+- A **SHA-256 hash** of the full config YAML is stored in `~/.hermes/.custom-patterns-hash`. If the config changes between sessions, a `WARNING` is logged with old and new pattern counts.
+- **Protected patterns** (`protected: true`) have their individual regex hashed and tracked. If a protected pattern is **modified** or **removed**, a `CRITICAL` warning is logged at startup.
+- **Allow shadowing detection** warns if an allow pattern could bypass a built-in dangerous pattern without a corresponding custom block pattern.
+
+These checks are **detective, not preventive** — they log changes but do not prevent them.
+
 ## A Note on `\b` (Word Boundaries)
 
 Patterns use `\b` to match whole words only. This prevents false positives:
@@ -62,17 +120,30 @@ Without `\b`, `\bvultr` would match any string containing "vultr" — including 
 
 ## Evaluation Order
 
+> **Note:** The runtime evaluation order differs because the deny-pattern wrapper runs *before* the original `check_all_command_guards()` function that contains the yolo/mode=off check. Deny patterns intercept `--yolo` and `mode=off` by design.
+
+Each check is tagged with its source:
+- `[Plugin]` — this plugin's custom checks
+- `[Hermes]` — Hermes Agent's built-in checks
+
 ```
-1. Hardline check        → unconditional block (rm -rf /, mkfs, etc.)
-2. Sudo stdin guard      → unconditional block
-3. Yolo / mode=off       → bypass all approval
-4. Allow patterns        → if match → command runs immediately (no prompt)
-5. Block patterns        → if match → approval prompt
-6. Built-in patterns     → if match → approval prompt
-7. Tirith security scan  → if findings → approval prompt
+ 1. [Plugin]  Deny patterns (custom)        → BLOCKED immediately, no prompt
+               (wraps original check_all_command_guards)
+ 2. [Hermes]  Hardline check                → blocked unconditionally
+ 3. [Hermes]  Sudo stdin guard              → blocked unconditionally
+ 4. [Hermes]  Yolo / mode=off               → bypasses steps 5-7
+ 5. [Plugin]  Allow patterns (custom)       → command runs, no prompt (allow wins)
+ 6. detect_dangerous_command():             — same approval prompt for both —
+    a. [Plugin]  Block patterns (custom)    → [o]nce/[s]ession/[a]lways/[d]eny
+    b. [Hermes]  Built-in patterns          → [o]nce/[s]ession/[a]lways/[d]eny
+ 7. [Hermes]  Tirith security scan          → approval prompt if findings
 ```
 
-**Allow wins over block.** If a command matches both a block pattern and an allow pattern, the allow wins and the command runs without a prompt.
+**Key rules:**
+- **Allow wins over block.** If a command matches both an allow pattern and a block pattern, allow wins and no prompt is shown.
+- **Deny wins over allow.** Deny patterns are checked before allow patterns. If a command matches a deny pattern, it is blocked before allow patterns are even evaluated.
+- **Deny is immediate-block; block is approval-prompt.** Block patterns and built-in patterns both go through the same `detect_dangerous_command()` approval flow. Deny patterns skip it entirely.
+- **Deny bypasses yolo.** Deny patterns are evaluated outside the original guard function, so `--yolo` does not bypass them.
 
 ## Full Example
 
@@ -186,8 +257,12 @@ allow_patterns:
 | Config file invalid YAML | Log WARNING, plugin loads with empty pattern list |
 | Invalid regex in pattern | Log WARNING for that pattern, skip it, load valid ones |
 | Pattern matches but allow also matches | Allow wins — no prompt |
-| `--yolo` mode | Custom patterns bypassed |
-| `approvals.mode: off` | Custom patterns bypassed |
+| Deny pattern match | Blocked immediately, no prompt |
+| Config changed since last session | WARNING logged with old/new pattern counts |
+| Protected pattern missing/modified | CRITICAL warning logged |
+| Allow pattern shadows built-in pattern | WARNING logged with details |
+| `--yolo` mode | Block patterns (custom + built-in) bypassed. Deny patterns still block — checked outside the original guard function. |
+| `approvals.mode: off` | Block patterns bypassed. Deny patterns still block — checked outside the original guard function. |
 | `approvals.mode: smart` | Custom patterns assessed by auxiliary LLM |
 | Cron session + `cron_mode: deny` | Custom patterns blocked in cron |
 | Container backend (docker, etc.) | All approval checks skipped (sandboxed) |

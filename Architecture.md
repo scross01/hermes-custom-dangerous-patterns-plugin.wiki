@@ -8,7 +8,9 @@ The plugin registers on Hermes startup via `register(ctx)`. During registration,
 2. Compiles each user-defined regex pattern
 3. Appends `(pattern, description)` tuples to `tools.approval.DANGEROUS_PATTERNS`
 4. Appends compiled regexes to `tools.approval.DANGEROUS_PATTERNS_COMPILED`
-5. Monkey-patches `detect_dangerous_command()` to check allow patterns first
+5. Runs integrity checks: config SHA-256 hash comparison and protected pattern verification
+6. Monkey-patches `detect_dangerous_command()` to check allow patterns first
+7. Monkey-patches `check_all_command_guards()` to intercept deny patterns before the approval prompt
 
 ### Startup Sequence
 
@@ -18,7 +20,10 @@ Hermes startup:
   2. Plugin discovery → register(ctx) runs
      → reads config, compiles patterns
      → appends to DANGEROUS_PATTERNS / DANGEROUS_PATTERNS_COMPILED
-     → monkey-patches detect_dangerous_command() for allow patterns
+     → runs integrity checks (SHA-256 hash, protected patterns)
+   → appends deny patterns wrapper to check_all_command_guards()
+   → monkey-patches detect_dangerous_command() for allow patterns
+   → checks for allow pattern shadowing
   3. Tool discovery → terminal_tool.py imports approval.py
   4. approval.py builds DANGEROUS_PATTERNS_COMPILED from DANGEROUS_PATTERNS
      (our patterns are already in the list)
@@ -91,9 +96,9 @@ hermes-custom-dangerous-patterns-plugin/
 
 | Module | Responsibility |
 |--------|---------------|
-| `__init__.py` | Plugin entry point. Calls `register(ctx)` to inject patterns and monkey-patch detection. |
-| `config.py` | Loads and validates `~/.hermes/custom-dangerous-patterns.yaml`. Caches result per-process. |
-| `patterns.py` | Compiles raw config patterns into `(compiled_regex, description)` tuples. Provides `is_allow_pattern()` for the monkey-patch. |
+| `__init__.py` | Plugin entry point. Calls `register(ctx)` to inject patterns, monkey-patch detection for allow patterns, and monkey-patch `check_all_command_guards()` for deny patterns. |
+| `config.py` | Loads and validates `~/.hermes/custom-dangerous-patterns.yaml` (supports directory mode in v0.2.0). Caches result per-process. Runs integrity checks (SHA-256 hash, protected patterns) at load. |
+| `patterns.py` | Compiles raw config patterns into `(compiled_regex, description)` tuples. Provides `is_allow_pattern()` and `is_deny_pattern()` for the monkey-patches. |
 
 ## Key Design Decisions
 
@@ -226,8 +231,12 @@ These are deliberately safe: file operations scoped to `/tmp/`, database operati
 | Config file invalid YAML | Log WARNING, plugin loads with empty pattern list |
 | Invalid regex in pattern | Log WARNING for that pattern, skip it, load valid ones |
 | Pattern matches but allow also matches | Allow wins — no prompt |
-| `--yolo` mode | Custom patterns bypassed (they're `DANGEROUS_PATTERNS`, not `HARDLINE`) |
-| `approvals.mode: off` | Custom patterns bypassed |
+| Deny pattern match | Blocked immediately, no prompt |
+| Config changed since last session | WARNING logged with old/new pattern counts |
+| Protected pattern missing/modified | CRITICAL warning logged at startup |
+| Allow pattern shadows built-in pattern | WARNING logged with details |
+| `--yolo` mode | Block patterns (custom + built-in) bypassed. Deny patterns still block — checked outside the original guard function. |
+| `approvals.mode: off` | Block patterns bypassed. Deny patterns still block — checked outside the original guard function. |
 | `approvals.mode: smart` | Custom patterns assessed by auxiliary LLM |
 | Cron session + `cron_mode: deny` | Custom patterns blocked in cron |
 | Container backend (docker, etc.) | All approval checks skipped (container is sandboxed) |

@@ -23,13 +23,16 @@ piped commands, or edge cases in the approval flow may bypass detection.
 **Allow patterns can override built-in protections.** The evaluation order is:
 
 ```
-1. Hardline (unconditional, not bypassable)
-2. Sudo stdin guard (unconditional)
-3. Yolo / mode=off
-4. Custom allow patterns  ← agent can add arbitrary patterns here
-5. Custom block patterns
-6. Builtin DANGEROUS_PATTERNS
-7. Tirith scan
+ 1. [Plugin]  Deny patterns (custom)        → BLOCKED immediately, no prompt
+               (wraps original check_all_command_guards)
+ 2. [Hermes]  Hardline check                → blocked unconditionally
+ 3. [Hermes]  Sudo stdin guard              → blocked unconditionally
+ 4. [Hermes]  Yolo / mode=off               → bypasses steps 5-7
+ 5. [Plugin]  Allow patterns (custom)       → command runs, no prompt (allow wins)
+ 6. detect_dangerous_command():             — same approval prompt for both —
+    a. [Plugin]  Block patterns (custom)    → [o]nce/[s]ession/[a]lways/[d]eny
+    b. [Hermes]  Built-in patterns          → [o]nce/[s]ession/[a]lways/[d]eny
+ 7. [Hermes]  Tirith security scan          → approval prompt if findings
 ```
 
 If the agent adds an allow pattern that matches what Hermes would otherwise flag (e.g., `\baws\b.*`), the allow wins before the built-in check runs — **the command runs without any prompt at all.**
@@ -67,6 +70,7 @@ The plugin WILL:
 - Track the previous config hash and log a security warning when the config changes between sessions
 - Validate `protected: true` patterns at load and CRITICAL-log if they are missing or modified
 - Warn when a newly-added allow pattern appears to bypass built-in dangerous patterns
+- Block commands matching deny patterns immediately, no prompt. Unlike block patterns, `--yolo` does not bypass deny patterns.
 - Document the risk and the optional OS-user separation approach
 
 This matches the feedback: the agent is trusted to self-manage; the plugin's role is to surface changes loudly, not to police them.
@@ -88,6 +92,7 @@ This matches the feedback: the agent is trusted to self-manage; the plugin's rol
 Yes, in bounded ways:
 
 - **Allow patterns run before built-in patterns.** If a user (or agent) adds an allow pattern like `\baws\b.*` while `aws` is in a built-in block pattern, the allow wins and all AWS commands bypass approval.
+- **Deny patterns** block commands immediately, no prompt. Unlike block patterns, they cannot be bypassed by `--yolo` or `mode=off`.
 - **Built-in patterns with no customization** are unaffected — they still trigger normally if no allow pattern matches.
 - **Hardline checks** (`rm -rf /`, `mkfs`, `dd`, etc.) run *before* everything. These cannot be bypassed by any allow pattern.
 

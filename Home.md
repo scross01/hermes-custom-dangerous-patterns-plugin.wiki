@@ -80,6 +80,11 @@ Hermes, as an open-source local agent, sits in **Camp A** with a **light touch o
 ### What It Does Well
 
 - **First-class approval integration.** Custom patterns get the exact same treatment as built-in ones — same prompts, session persistence, permanent allowlist, gateway `/approve`/`/deny`, smart mode assessment.
+- **Deny patterns.** Block commands immediately without an approval prompt — checked after allow, before block patterns.
+- **Config integrity tracking.** SHA-256 hash of config persisted across sessions; changes log a WARNING with old/new pattern counts.
+- **Protected pattern tier.** Patterns with `protected: true` have their regex hashes tracked; removal or modification logs a CRITICAL warning at startup.
+- **Directory config loading.** Config path can be a directory of `*.yaml` files, merged alphabetically.
+- **Allow shadowing detection.** Warns when an allow pattern could bypass a built-in dangerous pattern.
 - **Allow patterns.** Exempt read-only commands (e.g., `vultr instance list`) while still gating destructive ones. Allow wins over block.
 - **Graceful degradation.** Bad config never crashes the agent — warnings are logged, invalid patterns are skipped.
 - **Hardline backstop.** Catastrophic commands (`rm -rf /`, `mkfs`, `dd` to raw device) are checked before anything else and cannot be bypassed by any allow pattern, including `.*`.
@@ -117,5 +122,5 @@ This plugin is **complementary to**, not competitive with:
 - [[Installation]] — Install, update, and enable the plugin
 - [[Configuration]] — YAML config format, patterns, allow patterns, evaluation order
 - [[Architecture]] — How the plugin works internally, plugin structure, design decisions
-- [[Roadmap]] — v0.2.0 safety hardening, v0.3.0 usability, v0.4.0 power features
+- [[Roadmap]] — Planned features and enhancements
 - [[Security-&-Risks]] — Agent self-modification, evaluation order, hardline backstop
