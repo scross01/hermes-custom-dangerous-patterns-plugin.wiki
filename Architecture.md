@@ -26,17 +26,50 @@ Hermes startup:
   6. Built-in approval flow handles once/session/always/deny
 ```
 
-### What Users Get (For Free)
+### What It Looks Like in Practice
 
-| Context | Behavior |
-|---------|----------|
-| **CLI** | Interactive `[o]nce`/`[s]ession`/`[a]lways`/`[d]eny` prompt |
-| **Gateway** (Telegram/Discord/etc.) | `/approve` and `/deny` commands, async approval queue |
-| **Session persistence** | "Session" choice survives for the session duration |
-| **Permanent allowlist** | "Always" choice persists to `command_allowlist` in `config.yaml` |
-| **Smart mode** | If `approvals.mode: smart`, auxiliary LLM assesses custom patterns |
-| **Cron** | Respects `approvals.cron_mode` (deny by default) |
-| **`--yolo`** | Custom patterns bypassed (they're `DANGEROUS_PATTERNS`, not `HARDLINE`) |
+#### CLI: Block Pattern Triggers Approval
+
+```
+$ hermes chat
+> List my Vultr instances
+
+⚠️ Dangerous command detected: Vultr destructive instance/snapshot command
+    vultr instance list
+
+  [o]nce    — allow this one time
+  [s]ession — allow for this session
+  [a]lways  — always allow this pattern
+  [d]eny    — block (default)
+
+> s
+✓ Approved for this session.
+```
+
+The same command later in the session runs automatically — no prompt.
+
+#### Gateway (Telegram): Async Approval
+
+```
+User: List my Vultr instances
+🤖 This command requires approval:
+⚠️ Vultr destructive instance/snapshot command
+Command: vultr instance list
+Reply with /approve or /deny
+
+User: /approve
+✓ Approved for this session.
+```
+
+#### Allow Pattern: Read-Only Commands Bypass Approval
+
+```
+$ hermes chat
+> Show my Vultr account info
+(vultr account info — runs immediately, no prompt)
+```
+
+The allow pattern `\bvultr\s+(account\s+info|instance\s+list|...\)\b` matches first, so the command is exempt even though `\bvultr\b` would trigger the block pattern.
 
 ## Plugin Structure
 
@@ -134,6 +167,56 @@ The approval system also exposes:
 - `post_approval_response(..., choice)` — fired after user responds with `once/session/always/deny/timeout`
 
 These are observer-only — return values are ignored; plugins cannot veto.
+
+## Testing
+
+### Unit Tests
+
+| Test | What It Covers |
+|------|---------------|
+| Config loading | Valid YAML, invalid YAML, missing file, wrong types |
+| Pattern compilation | Valid regex, invalid regex (logged and skipped), edge cases |
+| Allow pattern matching | Match, no match, overlapping with block patterns |
+| Monkey-patch correctness | Allow pattern exempts command, block pattern triggers |
+
+### Integration Tests
+
+| Test | What It Covers |
+|------|---------------|
+| `DANGEROUS_PATTERNS` injection | Mock the list, verify custom patterns are appended at `register()` |
+| `detect_dangerous_command` monkey-patch | Mock the function, verify allow patterns suppress detection |
+| Approval flow trigger | Verify unmatched commands still hit the approval prompt |
+
+### Manual Test Procedure
+
+1. Install plugin, create config with a `vultr` block pattern
+2. `hermes chat` → ask to run `vultr instance list` → should run without prompt (allow pattern)
+3. `hermes chat` → ask to run `vultr instance delete` → should prompt for approval
+4. Approve with "session" → run again → should be auto-approved
+5. Test gateway: send command via Telegram → should get `/approve` prompt
+
+### Test Pattern Collection
+
+The plugin ships with safe test patterns in `examples/test-patterns.yaml` (all `enabled: false`, `group: testing`):
+
+```yaml
+- pattern: '\becho\s+["\']this\s+is\s+dangerous["\']'
+  description: '[TEST] Echo with danger text'
+  enabled: false
+  group: testing
+
+- pattern: '\brm\s+-rf\s+/tmp/test_\w+\b'
+  description: '[TEST] Scoped rm in /tmp'
+  enabled: false
+  group: testing
+
+- pattern: '\bDROP\s+TABLE\s+test_\w+\b'
+  description: '[TEST] Scoped DROP on test tables'
+  enabled: false
+  group: testing
+```
+
+These are deliberately safe: file operations scoped to `/tmp/`, database operations on `test_` prefixed tables only. Use them to exercise the approval prompt without real dangerous commands.
 
 ## Edge Cases
 
