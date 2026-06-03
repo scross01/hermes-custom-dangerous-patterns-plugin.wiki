@@ -4,13 +4,15 @@
 
 The plugin registers on Hermes startup via `register(ctx)`. During registration, it:
 
-1. Reads `~/.hermes/custom-dangerous-patterns.yaml` (configurable path)
+1. Reads config from `~/.hermes/custom-dangerous-patterns.yaml`, or falls back to `~/.hermes/custom-dangerous-patterns.d/` directory (configurable path via `HERMES_CUSTOM_PATTERNS_PATH` env var)
 2. Compiles each user-defined regex pattern
 3. Appends `(pattern, description)` tuples to `tools.approval.DANGEROUS_PATTERNS`
 4. Appends compiled regexes to `tools.approval.DANGEROUS_PATTERNS_COMPILED`
 5. Runs integrity checks: config SHA-256 hash comparison and protected pattern verification
 6. Monkey-patches `detect_dangerous_command()` to check allow patterns first
 7. Monkey-patches `check_all_command_guards()` to intercept deny patterns before the approval prompt
+8. Also patches `terminal_tool._check_all_guards_impl` (the local alias that terminal_tool.py actually calls)
+9. Registers a `pre_tool_call` hook to catch deny patterns BEFORE the terminal tool executes
 
 ### Startup Sequence
 
@@ -18,12 +20,15 @@ The plugin registers on Hermes startup via `register(ctx)`. During registration,
 Hermes startup:
   1. cli.py / run_agent.py starts
   2. Plugin discovery → register(ctx) runs
-     → reads config, compiles patterns
+     → reads config (single file or .d/ directory)
+     → compiles patterns
      → appends to DANGEROUS_PATTERNS / DANGEROUS_PATTERNS_COMPILED
      → runs integrity checks (SHA-256 hash, protected patterns)
-   → appends deny patterns wrapper to check_all_command_guards()
-   → monkey-patches detect_dangerous_command() for allow patterns
-   → checks for allow pattern shadowing
+     → appends deny patterns wrapper to check_all_command_guards()
+     → patches terminal_tool._check_all_guards_impl (local alias)
+     → monkey-patches detect_dangerous_command() for allow patterns
+     → registers pre_tool_call hook for deny patterns
+     → checks for allow pattern shadowing
   3. Tool discovery → terminal_tool.py imports approval.py
   4. approval.py builds DANGEROUS_PATTERNS_COMPILED from DANGEROUS_PATTERNS
      (our patterns are already in the list)
@@ -96,8 +101,8 @@ hermes-custom-dangerous-patterns-plugin/
 
 | Module | Responsibility |
 |--------|---------------|
-| `__init__.py` | Plugin entry point. Calls `register(ctx)` to inject patterns, monkey-patch detection for allow patterns, and monkey-patch `check_all_command_guards()` for deny patterns. |
-| `config.py` | Loads and validates `~/.hermes/custom-dangerous-patterns.yaml` (supports directory mode in v0.2.0). Caches result per-process. Runs integrity checks (SHA-256 hash, protected patterns) at load. |
+| `__init__.py` | Plugin entry point. Calls `register(ctx)` to inject patterns, monkey-patch detection for allow patterns, monkey-patch `check_all_command_guards()` and `terminal_tool._check_all_guards_impl` for deny patterns, and register `pre_tool_call` hook for deny patterns. |
+| `config.py` | Loads and validates config from `~/.hermes/custom-dangerous-patterns.yaml` or falls back to `~/.hermes/custom-dangerous-patterns.d/` directory (v0.2.0). Supports `HERMES_CUSTOM_PATTERNS_PATH` env var override. Caches result per-process. Runs integrity checks (SHA-256 hash, protected patterns) at load. |
 | `patterns.py` | Compiles raw config patterns into `(compiled_regex, description)` tuples. Provides `is_allow_pattern()` and `is_deny_pattern()` for the monkey-patches. |
 
 ## Key Design Decisions
@@ -120,9 +125,11 @@ The built-in `detect_dangerous_command()` doesn't have an allow-pattern concept.
 
 The monkey-patch is clean: it wraps the original, checks allow patterns first, and falls through to the original for everything else.
 
-### 3. No Hooks Used
+### 3. Pre-Tool-Call Hook for Deny Patterns
 
-The plugin doesn't register any `pre_tool_call` or `post_tool_call` hooks. All work happens at startup via pattern injection and monkey-patching. This is simpler and avoids the hook allowlisting ceremony.
+The plugin registers a `pre_tool_call` hook when deny patterns are active. This catches deny-pattern commands BEFORE the terminal tool executes, so the agent's blocked-tool handling kicks in (skip execution, return block message to LLM). Without this, deny patterns were checked inside the terminal tool and the agent treated the result as a regular error, causing the TUI to hang.
+
+The hook only fires for `terminal` tool calls and checks allow patterns first (allow wins over deny).
 
 ### 4. Graceful Degradation
 
@@ -235,10 +242,12 @@ These are deliberately safe: file operations scoped to `/tmp/`, database operati
 | Config changed since last session | WARNING logged with old/new pattern counts |
 | Protected pattern missing/modified | CRITICAL warning logged at startup |
 | Allow pattern shadows built-in pattern | WARNING logged with details |
-| `--yolo` mode | Block patterns (custom + built-in) bypassed. Deny patterns still block — checked outside the original guard function. |
-| `approvals.mode: off` | Block patterns bypassed. Deny patterns still block — checked outside the original guard function. |
+| `--yolo` mode | Block patterns (custom + built-in) bypassed. Deny patterns still block — caught by `pre_tool_call` hook before terminal tool executes. |
+| `approvals.mode: off` | Block patterns bypassed. Deny patterns still block — caught by `pre_tool_call` hook before terminal tool executes. |
 | `approvals.mode: smart` | Custom patterns assessed by auxiliary LLM |
 | Cron session + `cron_mode: deny` | Custom patterns blocked in cron |
 | Container backend (docker, etc.) | All approval checks skipped (container is sandboxed) |
 | `command_allowlist` "always" choice | Persisted to config.yaml — survives restarts |
 | Plugin loads after approval.py | Patterns not injected (import order dependency — plugins load before tools) |
+| Deny pattern + TUI | `pre_tool_call` hook blocks before terminal tool executes — agent handles cleanly |
+| Deny pattern + gateway | `pre_tool_call` hook blocks — gateway returns block message to chat platform |
