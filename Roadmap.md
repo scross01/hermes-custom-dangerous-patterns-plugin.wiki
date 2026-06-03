@@ -56,7 +56,7 @@ deny_patterns:             # NEW: blocked immediately, no prompt
 | Item | Priority | Description |
 |------|----------|-------------|
 | `hermes custom-patterns` CLI | High | `add`, `remove`, `list`, `test`, `enable`, `disable`, `enable --group testing` subcommands |
-| Pattern test runner | High | `hermes custom-patterns test "vultr instance create"` → shows which patterns match, outcome, and whether the prompt would appear |
+| Pattern test runner | High | `hermes custom-patterns test "vultr instance delete"` → shows which patterns match, outcome, and whether the prompt would appear |
 | Config syntax validation | Medium | `hermes custom-patterns validate` — check YAML + regex validity without running |
 | Built-in pattern reference | Medium | `hermes custom-patterns builtins` — list Hermes's ~47 hardcoded patterns |
 | Pattern description search | Low | `hermes custom-patterns search "terraform"` — find all patterns matching a keyword |

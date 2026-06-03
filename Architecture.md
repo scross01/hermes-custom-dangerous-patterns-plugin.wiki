@@ -121,8 +121,8 @@ The plugin's injected patterns participate in Hermes's existing approval system.
 ### Pattern Key Mechanics
 
 ```python
-# When user approves "vultr instance create":
-# pattern_key = "Vultr mutating instance/snapshot command"  (the description)
+# When user approves "vultr instance delete":
+# pattern_key = "Vultr destructive instance/snapshot command"  (the description)
 # This key is stored in _session_approved[session_key] and/or _permanent_approved
 # Future calls to detect_dangerous_command for the same pattern return the same key
 ```

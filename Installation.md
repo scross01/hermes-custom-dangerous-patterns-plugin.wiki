@@ -66,10 +66,10 @@ hermes gateway restart    # if using the gateway
 ## Step 4: Test It
 
 ```
-> vultr instance create --region ewr --plan vc2-1c-1gb
+> vultr instance delete --instance-id cb670a12-e4f5-6d78-ab90-1234567890ab
 
-⚠️ Dangerous command detected: Vultr mutating instance/snapshot command
-    vultr instance create --region ewr --plan vc2-1c-1gb
+⚠️ Dangerous command detected: Vultr destructive instance/snapshot command
+    vultr instance delete --instance-id cb670a12-e4f5-6d78-ab90-1234567890ab
 
   [o]nce    — allow this one time
   [s]ession — allow for this session
