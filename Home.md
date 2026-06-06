@@ -88,12 +88,13 @@ Hermes, as an open-source local agent, sits in **Camp A** with a **light touch o
 - **Allow patterns.** Exempt read-only commands (e.g., `vultr instance list`) while still gating destructive ones. Allow wins over block.
 - **Graceful degradation.** Bad config never crashes the agent — warnings are logged, invalid patterns are skipped.
 - **Hardline backstop.** Catastrophic commands (`rm -rf /`, `mkfs`, `dd` to raw device) are checked before anything else and cannot be bypassed by any allow pattern, including `.*`.
+- **CLI management.** Full `hermes custom-dangerous-patterns` CLI for listing, testing, enabling/disabling, adding/removing, and validating patterns without editing YAML directly.
 
 ### Honest Limitations
 
 - **The agent can modify the config.** If it has write access to `~/.hermes/custom-dangerous-patterns.yaml`, it can add `allow_patterns: [{pattern: '.*'}]` and exempt itself from all custom and built-in patterns (except hardline). This is a fundamental property of the local-agent trust model — not a bug.
 - **Regex has blind spots.** Obfuscated commands (`vultr$(echo) instance$(echo) delete`), multi-step attacks, and file-write tool calls bypass command-line pattern matching. No regex-based solution in any ecosystem fully solves this.
-- **No runtime reconfiguration.** Config is loaded once at startup. Mid-session edits require a restart. The roadmap includes a `reload` command for v0.3.0.
+- **No runtime reconfiguration.** Config is loaded once at startup. Mid-session edits require a restart. The CLI (`hermes custom-dangerous-patterns ...`) supports editing configs but a restart is still needed for changes to take effect.
 - **Import order dependency.** Patterns must be injected before `tools.approval` is imported. Hermes's normal load order handles this, but it's not verified at runtime.
 
 See [[Security-&-Risks]] for the full self-modification analysis and optional hardening steps.
@@ -120,6 +121,7 @@ This plugin is **complementary to**, not competitive with:
 ## Wiki Pages
 
 - [[Installation]] — Install, update, and enable the plugin
+- [[CLI-Reference]] — `hermes custom-dangerous-patterns` command reference
 - [[Configuration]] — YAML config format, patterns, allow patterns, evaluation order
 - [[Architecture]] — How the plugin works internally, plugin structure, design decisions
 - [[Roadmap]] — Planned features and enhancements

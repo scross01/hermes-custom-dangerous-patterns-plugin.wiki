@@ -116,10 +116,3 @@ export HERMES_CUSTOM_PATTERNS_PATH=/etc/hermes-patterns/custom-dangerous-pattern
 
 This is an optional hardening step — not the default, not enforced by the plugin.
 
-## Testing Safety
-
-When testing the plugin's approval/blocking logic:
-
-- **Never use real dangerous commands** (`rm -rf /`, `DROP DATABASE`, `git push --force`)
-- Use patterns from `examples/test-patterns.yaml` which are `enabled: false` by default and scoped to safe targets (`/tmp/`, `test_` prefixes)
-- Prefix custom test descriptions with `[TEST]` for clarity

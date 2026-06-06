@@ -4,7 +4,7 @@
 
 The plugin registers on Hermes startup via `register(ctx)`. During registration, it:
 
-1. Reads config from `~/.hermes/custom-dangerous-patterns.yaml`, or falls back to `~/.hermes/custom-dangerous-patterns.d/` directory (configurable path via `HERMES_CUSTOM_PATTERNS_PATH` env var)
+1. Reads config from `~/.hermes/custom-dangerous-patterns.yaml`, or falls back to `~/.hermes/custom-dangerous-patterns/` directory (configurable path via `HERMES_CUSTOM_PATTERNS_PATH` env var)
 2. Compiles each user-defined regex pattern
 3. Appends `(pattern, description)` tuples to `tools.approval.DANGEROUS_PATTERNS`
 4. Appends compiled regexes to `tools.approval.DANGEROUS_PATTERNS_COMPILED`
@@ -20,7 +20,7 @@ The plugin registers on Hermes startup via `register(ctx)`. During registration,
 Hermes startup:
   1. cli.py / run_agent.py starts
   2. Plugin discovery → register(ctx) runs
-     → reads config (single file or .d/ directory)
+     → reads config (single file or directory)
      → compiles patterns
      → appends to DANGEROUS_PATTERNS / DANGEROUS_PATTERNS_COMPILED
      → runs integrity checks (SHA-256 hash, protected patterns)
@@ -81,6 +81,30 @@ $ hermes chat
 
 The allow pattern `\bvultr\s+(account\s+info|instance\s+list|...\)\b` matches first, so the command is exempt even though `\bvultr\b` would trigger the block pattern.
 
+## Evaluation Order
+
+The checks run in this exact order at runtime:
+
+```
+ 1. [Plugin]  Deny patterns (custom)        → BLOCKED immediately, no prompt
+ 2. [Hermes]  Hardline check                → blocked unconditionally
+ 3. [Hermes]  Sudo stdin guard              → blocked unconditionally
+ 4. [Hermes]  Yolo / mode=off               → bypasses steps 5-7
+ 5. [Plugin]  Allow patterns (custom)       → command runs, no prompt (allow wins over block)
+ 6. detect_dangerous_command():
+    a. [Plugin]  Block patterns (custom)    → [o]nce/[s]ession/[a]lways/[d]eny
+    b. [Hermes]  Built-in patterns          → [o]nce/[s]ession/[a]lways/[d]eny
+ 7. [Hermes]  Tirith security scan          → approval prompt if findings
+```
+
+### Key rules
+
+- **Deny wins over allow.** Deny patterns are checked in step 1, before allow patterns (step 5) are evaluated. If a command matches a deny pattern, it is blocked before allow is even considered.
+- **Allow wins over block.** If a command matches both an allow pattern (step 5) and a block pattern (step 6a), allow wins and no prompt is shown.
+- **Deny bypasses yolo.** Deny patterns are checked in the outer wrapper (`check_all_command_guards`), before the yolo/mode=off bypass check (step 4). This means `--yolo` does not bypass deny patterns.
+
+> **Note:** The `pre_tool_call` hook (registered for the `terminal` tool) checks allow patterns before deny patterns, reversing the main flow's order. This is hook-specific — allow wins over deny at the hook level only, ensuring the agent's blocked-tool handling works cleanly. In the main approval flow (the pipeline above), deny wins over allow.
+
 ## Plugin Structure
 
 ```
@@ -90,9 +114,10 @@ hermes-custom-dangerous-patterns-plugin/
 ├── config.py            # YAML loading, validation, caching
 ├── patterns.py          # Pattern compilation and allow-pattern matching
 ├── examples/
-│   └── custom-dangerous-patterns.yaml   # Example config
+│   ├── 00-test.yaml     # Safe test patterns (all disabled)
+│   └── 01-examples.yaml # Example config with cloud/deployment patterns
 ├── README.md            # User-facing documentation
-├── SPEC.md              # Design spec
+├── AGENTS.md            # Developer guide
 ├── LICENSE              # MIT
 └── .gitignore
 ```
@@ -102,7 +127,7 @@ hermes-custom-dangerous-patterns-plugin/
 | Module | Responsibility |
 |--------|---------------|
 | `__init__.py` | Plugin entry point. Calls `register(ctx)` to inject patterns, monkey-patch detection for allow patterns, monkey-patch `check_all_command_guards()` and `terminal_tool._check_all_guards_impl` for deny patterns, and register `pre_tool_call` hook for deny patterns. |
-| `config.py` | Loads and validates config from `~/.hermes/custom-dangerous-patterns.yaml` or falls back to `~/.hermes/custom-dangerous-patterns.d/` directory (v0.2.0). Supports `HERMES_CUSTOM_PATTERNS_PATH` env var override. Caches result per-process. Runs integrity checks (SHA-256 hash, protected patterns) at load. |
+| `config.py` | Loads and validates config from `~/.hermes/custom-dangerous-patterns.yaml` or falls back to `~/.hermes/custom-dangerous-patterns/` directory. Supports `HERMES_CUSTOM_PATTERNS_PATH` env var override. Caches result per-process. Runs integrity checks (SHA-256 hash, protected patterns) at load. |
 | `patterns.py` | Compiles raw config patterns into `(compiled_regex, description)` tuples. Provides `is_allow_pattern()` and `is_deny_pattern()` for the monkey-patches. |
 
 ## Key Design Decisions
@@ -129,7 +154,7 @@ The monkey-patch is clean: it wraps the original, checks allow patterns first, a
 
 The plugin registers a `pre_tool_call` hook when deny patterns are active. This catches deny-pattern commands BEFORE the terminal tool executes, so the agent's blocked-tool handling kicks in (skip execution, return block message to LLM). Without this, deny patterns were checked inside the terminal tool and the agent treated the result as a regular error, causing the TUI to hang.
 
-The hook only fires for `terminal` tool calls and checks allow patterns first (allow wins over deny).
+The hook only fires for `terminal` tool calls. In this hook specifically, allow patterns are checked before deny patterns (so allow wins over deny at the hook level). This differs from the main `check_all_command_guards` flow where deny is checked first — see [Evaluation Order](#evaluation-order) for the full pipeline.
 
 ### 4. Graceful Degradation
 
@@ -209,7 +234,7 @@ These are observer-only — return values are ignored; plugins cannot veto.
 
 ### Test Pattern Collection
 
-The plugin ships with safe test patterns in `examples/test-patterns.yaml` (all `enabled: false`, `group: testing`):
+The plugin ships with safe test patterns in `examples/00-test.yaml` (all `enabled: false`, `group: testing`):
 
 ```yaml
 - pattern: '\becho\s+["\']this\s+is\s+dangerous["\']'
@@ -237,8 +262,8 @@ These are deliberately safe: file operations scoped to `/tmp/`, database operati
 | Config file missing | Plugin loads silently, no patterns injected, log message at INFO |
 | Config file invalid YAML | Log WARNING, plugin loads with empty pattern list |
 | Invalid regex in pattern | Log WARNING for that pattern, skip it, load valid ones |
-| Pattern matches but allow also matches | Allow wins — no prompt |
-| Deny pattern match | Blocked immediately, no prompt |
+| Block pattern matches but allow also matches | Allow wins — no prompt (allow wins over block) |
+| Deny pattern matches (and allow also matches) | Deny wins — blocked immediately, no prompt (deny wins over allow in main flow) |
 | Config changed since last session | WARNING logged with old/new pattern counts |
 | Protected pattern missing/modified | CRITICAL warning logged at startup |
 | Allow pattern shadows built-in pattern | WARNING logged with details |

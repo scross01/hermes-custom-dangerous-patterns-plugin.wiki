@@ -45,14 +45,26 @@ Then enable:
 hermes plugins enable custom-dangerous-patterns
 ```
 
-## Step 2: Create the Config File
+## Step 2: Create the Config
+
+Easiest — use the interactive bootstrap:
 
 ```bash
-cp ~/.hermes/plugins/custom-dangerous-patterns/examples/custom-dangerous-patterns.yaml \
-   ~/.hermes/custom-dangerous-patterns.yaml
+hermes custom-dangerous-patterns init --with-examples
 ```
 
-Or create `~/.hermes/custom-dangerous-patterns.yaml` manually (see [[Configuration]]).
+This creates `~/.hermes/custom-dangerous-patterns/` (a directory) with:
+- `00-test.yaml` — safe `[TEST]` patterns (all disabled)
+- `01-examples.yaml` — fully-enabled example patterns (only with `--with-examples`)
+
+Without `--with-examples`, creates a minimal config directory with safe test patterns (all disabled).
+
+Or create `~/.hermes/custom-dangerous-patterns/` manually — see [[Configuration]].
+
+> **Note:** Directory mode is the **preferred** configuration setup.
+> The plugin also supports a single `custom-dangerous-patterns.yaml` file
+> or *combined mode* where both the directory and sibling `.yaml` file are
+> loaded and merged together.
 
 ## Step 3: Restart Hermes
 
@@ -64,6 +76,14 @@ hermes gateway restart    # if using the gateway
 ```
 
 ## Step 4: Test It
+
+Test your patterns without running real commands:
+
+```bash
+hermes custom-dangerous-patterns test "vultr instance delete --instance-id cb670a12"
+```
+
+Then try it live:
 
 ```
 > vultr instance delete --instance-id cb670a12-e4f5-6d78-ab90-1234567890ab
@@ -95,53 +115,46 @@ hermes plugins enable custom-dangerous-patterns
 
 ### Patterns Not Triggering Approval
 
-1. Verify the plugin loaded successfully:
+1. Verify the plugin loaded and see active patterns:
    ```bash
-   grep "custom-dangerous-patterns" ~/.hermes/logs/agent.log | tail -5
+   hermes custom-dangerous-patterns list
    ```
 
-2. Check for import errors:
+2. Test a command against your patterns:
    ```bash
-   grep "Failed to load plugin.*custom-dangerous-patterns" ~/.hermes/logs/errors.log
+   hermes custom-dangerous-patterns test "vultr instance delete"
    ```
 
-3. Ensure you restarted Hermes after enabling the plugin.
-
-4. Test pattern matching directly:
+3. Check the plugin logs for errors:
    ```bash
-   cd ~/.hermes/plugins/custom-dangerous-patterns
-   python3 -c "
-   from .config import load_config
-   from .patterns import compile_all, get_block_patterns
-   config = load_config(force=True)
-   compile_all(config)
-   patterns = get_block_patterns()
-   print(f'{len(patterns)} block patterns loaded')
-   for regex, desc in patterns:
-       print(f'  {regex.pattern} — {desc}')
-   "
+   hermes custom-dangerous-patterns logs
+   ```
+
+4. Ensure you restarted Hermes after enabling the plugin or changing config.
+
+5. Validate your config syntax:
+   ```bash
+   hermes custom-dangerous-patterns validate
    ```
 
 ### Allow Patterns Not Working
 
-Allow patterns are checked **before** block patterns. If a command matches both, the allow wins. Verify your allow pattern matches the exact command string:
+Allow patterns are checked **before** block patterns. If a command matches both, the allow wins. Test your pattern matching:
 
 ```bash
-cd ~/.hermes/plugins/custom-dangerous-patterns
-python3 -c "
-from .config import load_config
-from .patterns import compile_all, is_allow_pattern
-config = load_config(force=True)
-compile_all(config)
-result = is_allow_pattern('vultr account info')
-print(f'Match: {result}')
-"
+hermes custom-dangerous-patterns test "vultr account info" --verbose
 ```
+
+The `--verbose` output shows which patterns matched and the result.
 
 ### Config File Not Found
 
-The plugin looks for `~/.hermes/custom-dangerous-patterns.yaml`. Override with:
+The plugin looks for `~/.hermes/custom-dangerous-patterns.yaml` (single file)
+or `~/.hermes/custom-dangerous-patterns/` (directory). Override with:
 
 ```bash
-export HERMES_CUSTOM_PATTERNS_PATH=/path/to/file.yaml
+export HERMES_CUSTOM_PATTERNS_PATH=/path/to/config.yaml
+
+# Or point to a directory:
+export HERMES_CUSTOM_PATTERNS_PATH=/path/to/config-directory/
 ```

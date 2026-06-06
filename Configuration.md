@@ -1,16 +1,56 @@
 # Configuration
 
-## Config File Location
+## Config Location
+
+**Directory (preferred):**
+
+```
+~/.hermes/custom-dangerous-patterns/
+```
+
+All `*.yaml` files in the directory are loaded and merged alphabetically.
+Most CLI write commands (`enable`, `disable`, `add` without `--target`)
+write delta entries to `99-custom.yaml` — user-created files are never
+modified.
+
+Two exceptions:
+- **`remove`** deletes entries directly from source YAML files
+- **`add --target <filename>`** writes to the specified file
+
+**Single file (fallback):**
 
 ```
 ~/.hermes/custom-dangerous-patterns.yaml
 ```
 
+**Combined mode:** When both the directory and the sibling `.yaml` file
+exist, both are loaded and merged (directory files take precedence via
+dedup).
+
 Override with env var:
 
 ```bash
-export HERMES_CUSTOM_PATTERNS_PATH=/path/to/custom-dangerous-patterns.yaml
+export HERMES_CUSTOM_PATTERNS_PATH=/path/to/config.yaml
+
+# Or point to a directory:
+export HERMES_CUSTOM_PATTERNS_PATH=/path/to/config-directory/
 ```
+
+## CLI Management
+
+The `hermes custom-dangerous-patterns` CLI allows managing patterns without editing YAML directly:
+
+- **`list`** — List all patterns with filtering by type, group, search, status
+- **`test <cmd>`** — Test a command against all pattern types without running it
+- **`init`** — Bootstrap a config directory (`--with-examples` for demo patterns)
+- **`enable / disable`** — Toggle patterns by index, description, or group (auto-interactive when no target or group)
+- **`add`** — Add a pattern interactively or via CLI flags (supports `--glob` for glob-to-regex, `--target` for direct file writes)
+- **`remove`** — Remove a pattern (truly deletes from source YAML; use `--force` to skip confirmation)
+- **`validate`** — Check config syntax and regex validity (supports `--quiet` for CI)
+- **`info`** — Dashboard: pattern counts, integrity status, group breakdown
+- **`logs`** — Extract plugin log entries from Hermes logs
+
+See [[CLI-Reference]] for full command details and glob syntax reference.
 
 ## Block Patterns
 
@@ -20,6 +60,9 @@ These commands trigger the approval prompt:
 patterns:
   - pattern: '\bvultr\b'
     description: 'Vultr CLI command'
+    enabled: true
+    group: cloud
+    protected: false
     examples:
       - 'vultr account info'
       - 'vultr instance list'
@@ -27,9 +70,13 @@ patterns:
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `pattern` | Yes | Python regex (matched with `re.IGNORECASE | re.DOTALL`) |
+| `pattern` | Yes | Python regex (matched with `re.IGNORECASE \| re.DOTALL`) |
 | `description` | Yes | Human-readable label shown in the approval prompt |
 | `examples` | No | Documentation-only list of example commands |
+| `enabled` | No | Boolean (default `true`). Set `false` to temporarily disable |
+| `group` | No | Optional string tag for categorization (e.g., `cloud`, `database`) |
+| `protected` | No | Boolean (default `false`). If `true`, integrity-checked across sessions |
+| `glob` | No | Original glob pattern (saved when pattern was created via `--glob`) |
 
 ## Allow Patterns
 
@@ -39,12 +86,18 @@ Exempt specific commands from approval, even if they match a block pattern:
 allow_patterns:
   - pattern: '\bvultr\s+(account\s+info|instance\s+list)\b'
     description: 'Read-only Vultr commands'
+    enabled: true
+    group: cloud
 ```
 
 | Field | Required | Description |
 |-------|----------|-------------|
 | `pattern` | Yes | Python regex (same flags as block patterns) |
 | `description` | No | Documentation-only label |
+| `enabled` | No | Boolean (default `true`). Set `false` to temporarily disable |
+| `group` | No | Optional string tag for categorization |
+| `protected` | No | Boolean (default `false`). If `true`, integrity-checked across sessions |
+| `glob` | No | Original glob pattern (saved when pattern was created via `--glob`) |
 
 ## Deny Patterns
 
@@ -54,6 +107,8 @@ Commands matching deny patterns are **blocked immediately without an approval pr
 deny_patterns:
   - pattern: '\bgit\s+push\s+--force\b'
     description: 'Force git push'
+    enabled: true
+    group: git
     examples:
       - 'git push --force origin main'
 ```
@@ -63,22 +118,27 @@ deny_patterns:
 | `pattern` | Yes | Python regex (same flags as block patterns) |
 | `description` | Yes | Human-readable label shown in the block message |
 | `examples` | No | Documentation-only list of example commands |
+| `enabled` | No | Boolean (default `true`). Set `false` to temporarily disable |
+| `group` | No | Optional string tag for categorization |
+| `protected` | No | Boolean (default `false`). If `true`, integrity-checked across sessions |
+| `glob` | No | Original glob pattern (saved when pattern was created via `--glob`) |
 
 **Known limitation:** Deny patterns intercept before `--yolo`/`mode=off` checks inside the original guard function, so `--yolo` does **not** bypass deny patterns. This will be addressed in a future Hermes core integration (v0.5.0).
 
 ## Additional Pattern Fields
 
-All pattern types (block, allow, deny) support these additional optional fields:
+All pattern types (block, allow, deny) support optional `enabled`, `group`, `protected`, and `glob` fields.
 
-| Field | Required | Type | Default | Description |
-|-------|----------|------|---------|-------------|
-| `enabled` | No | bool | `true` | Set `false` to temporarily disable a pattern without removing it |
-| `group` | No | string | `""` | Optional tag for categorization (e.g., `cloud`, `database`, `testing`) |
-| `protected` | No | bool | `false` | If `true`, the pattern regex is integrity-checked across sessions |
+- **`enabled`** (bool, default `true`) — Set `false` to temporarily disable a pattern without removing it
+- **`group`** (string) — Optional tag for categorization (e.g., `cloud`, `database`, `testing`)
+- **`protected`** (bool, default `false`) — If `true`, the pattern regex is integrity-checked across sessions
+- **`glob`** (string) — Original glob pattern, saved automatically when the pattern was created via `--glob`; shown in YAML for reference only
+
+See each pattern type's field table above for full details.
 
 ## Directory Config Loading
 
-Instead of a single file, you can set your config path to a **directory**. The plugin loads all `*.yaml` files in alphabetical order and merges them:
+Instead of a single file, you can use a **directory**. The plugin loads all `*.yaml` files in alphabetical order and merges them:
 
 - Lists (`patterns`, `allow_patterns`, `deny_patterns`) are **extended** (appended)
 - Scalars override previous values
@@ -86,17 +146,27 @@ Instead of a single file, you can set your config path to a **directory**. The p
 This is useful for splitting configs by tool or team:
 
 ```
-~/.hermes/custom-patterns.d/
+~/.hermes/custom-dangerous-patterns/
 ├── 10-cloud.yaml       # cloud CLI patterns
 ├── 20-database.yaml     # database patterns
 └── 30-deployment.yaml   # deploy tool patterns
 ```
 
-Set the directory path via `$HERMES_CUSTOM_PATTERNS_PATH` or symlink the config path to a directory.
+Use `hermes custom-dangerous-patterns init` to create a config directory
+with starter files, or set the directory path via `$HERMES_CUSTOM_PATTERNS_PATH`.
+
+### CLI Write Behavior in Directory Mode
+
+When the config path is a directory, CLI write commands behave differently:
+
+- **`enable` / `disable`** and **`add` (without `--target`)** write only the changed entries (delta) to `99-custom.yaml`, which sorts last in the merge order (highest precedence). User-created files (`10-cloud.yaml`, `20-database.yaml`) are never touched.
+- **`add --target <filename>`** writes directly to the specified file (skips the delta system). The file must have a `.yaml` extension and no path separators.
+- **`remove`** deletes entries directly from source YAML files using ruamel.yaml round-trip editing. Lines are removed — no disabled remnant is left behind. Protected patterns cannot be removed via CLI.
+- To reset CLI-managed patterns, delete `99-custom.yaml` and restart Hermes.
 
 ## Config Integrity
 
-Starting in v0.2.0, the plugin tracks configuration integrity across sessions:
+Starting in v0.3.0, the plugin tracks configuration integrity across sessions:
 
 - A **SHA-256 hash** of the full config YAML is stored in `~/.hermes/.custom-patterns-hash`. If the config changes between sessions, a `WARNING` is logged with old and new pattern counts.
 - **Protected patterns** (`protected: true`) have their individual regex hashed and tracked. If a protected pattern is **modified** or **removed**, a `CRITICAL` warning is logged at startup.
@@ -132,7 +202,7 @@ Each check is tagged with its source:
  2. [Hermes]  Hardline check                → blocked unconditionally
  3. [Hermes]  Sudo stdin guard              → blocked unconditionally
  4. [Hermes]  Yolo / mode=off               → bypasses steps 5-7
- 5. [Plugin]  Allow patterns (custom)       → command runs, no prompt (allow wins)
+ 5. [Plugin]  Allow patterns (custom)       → command runs, no prompt (allow wins over block)
  6. detect_dangerous_command():             — same approval prompt for both —
     a. [Plugin]  Block patterns (custom)    → [o]nce/[s]ession/[a]lways/[d]eny
     b. [Hermes]  Built-in patterns          → [o]nce/[s]ession/[a]lways/[d]eny
@@ -140,9 +210,9 @@ Each check is tagged with its source:
 ```
 
 **Key rules:**
-- **Allow wins over block.** If a command matches both an allow pattern and a block pattern, allow wins and no prompt is shown.
-- **Deny wins over allow.** Deny patterns are checked before allow patterns. If a command matches a deny pattern, it is blocked before allow patterns are even evaluated.
-- **Deny is immediate-block; block is approval-prompt.** Block patterns and built-in patterns both go through the same `detect_dangerous_command()` approval flow. Deny patterns skip it entirely.
+- **Deny wins over allow.** Deny patterns are checked first (step 1). If a command matches a deny pattern, it is blocked before allow patterns are even evaluated.
+- **Allow wins over block.** If a command matches both an allow pattern (step 5) and a block pattern (step 6a), allow wins and no prompt is shown.
+- **Deny is immediate-block; block is approval-prompt.** Block patterns go through the `detect_dangerous_command()` approval flow. Deny patterns skip it entirely.
 - **Deny bypasses yolo.** Deny patterns are evaluated outside the original guard function, so `--yolo` does not bypass them.
 
 ## Full Example
@@ -256,8 +326,8 @@ allow_patterns:
 | Config file missing | Plugin loads silently, no patterns injected |
 | Config file invalid YAML | Log WARNING, plugin loads with empty pattern list |
 | Invalid regex in pattern | Log WARNING for that pattern, skip it, load valid ones |
-| Pattern matches but allow also matches | Allow wins — no prompt |
-| Deny pattern match | Blocked immediately, no prompt |
+| Block pattern matches but allow also matches | Allow wins — no prompt (allow wins over block) |
+| Deny pattern matches (and allow also matches) | Deny wins — blocked immediately (deny checked first) |
 | Config changed since last session | WARNING logged with old/new pattern counts |
 | Protected pattern missing/modified | CRITICAL warning logged |
 | Allow pattern shadows built-in pattern | WARNING logged with details |
