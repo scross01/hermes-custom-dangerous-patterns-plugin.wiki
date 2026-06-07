@@ -75,6 +75,11 @@ hermes custom-dangerous-patterns validate --path /tmp/cfg.yaml  # validate a spe
 hermes custom-dangerous-patterns validate --quiet            # exit code only (CI/CD)
 ```
 
+Validates YAML syntax, regex compilation, and pattern consistency.
+In addition to basic checks, if a pattern defines both `glob` and
+`pattern` and the stored regex differs from what the glob would
+generate, a warning is emitted to flag the discrepancy.
+
 Exit code 0 = valid, 1 = errors found, 2 = file not found.
 
 ## `info` — State dashboard

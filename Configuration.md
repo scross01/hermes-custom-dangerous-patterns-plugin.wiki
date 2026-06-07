@@ -70,13 +70,15 @@ patterns:
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `pattern` | Yes | Python regex (matched with `re.IGNORECASE \| re.DOTALL`) |
+| `pattern` | Yes* | Python regex (matched with `re.IGNORECASE \| re.DOTALL`). Can be omitted if `glob` is provided — the regex is auto-generated from the glob on config load. |
 | `description` | Yes | Human-readable label shown in the approval prompt |
 | `examples` | No | Documentation-only list of example commands |
 | `enabled` | No | Boolean (default `true`). Set `false` to temporarily disable |
 | `group` | No | Optional string tag for categorization (e.g., `cloud`, `database`) |
 | `protected` | No | Boolean (default `false`). If `true`, integrity-checked across sessions |
-| `glob` | No | Original glob pattern (saved when pattern was created via `--glob`) |
+| `glob` | No | Original glob pattern. If `pattern` is absent, the glob is auto-converted to regex on config load. |
+
+> **\* `pattern` or `glob` required.** At least one must be present. If both are provided, `pattern` is used as-is. If only `glob` is present, the regex is auto-generated during config validation.
 
 ## Allow Patterns
 
@@ -92,12 +94,14 @@ allow_patterns:
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `pattern` | Yes | Python regex (same flags as block patterns) |
+| `pattern` | Yes* | Python regex (same flags as block patterns). Can be omitted if `glob` is provided — auto-generated from glob. |
 | `description` | No | Documentation-only label |
 | `enabled` | No | Boolean (default `true`). Set `false` to temporarily disable |
 | `group` | No | Optional string tag for categorization |
 | `protected` | No | Boolean (default `false`). If `true`, integrity-checked across sessions |
-| `glob` | No | Original glob pattern (saved when pattern was created via `--glob`) |
+| `glob` | No | Original glob pattern. If `pattern` is absent, auto-converted to regex on load. |
+
+> **\* `pattern` or `glob` required.** At least one must be present. If both are provided, `pattern` is used as-is.
 
 ## Deny Patterns
 
@@ -115,13 +119,15 @@ deny_patterns:
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `pattern` | Yes | Python regex (same flags as block patterns) |
+| `pattern` | Yes* | Python regex (same flags as block patterns). Can be omitted if `glob` is provided — auto-generated from glob. |
 | `description` | Yes | Human-readable label shown in the block message |
 | `examples` | No | Documentation-only list of example commands |
 | `enabled` | No | Boolean (default `true`). Set `false` to temporarily disable |
 | `group` | No | Optional string tag for categorization |
 | `protected` | No | Boolean (default `false`). If `true`, integrity-checked across sessions |
-| `glob` | No | Original glob pattern (saved when pattern was created via `--glob`) |
+| `glob` | No | Original glob pattern. If `pattern` is absent, auto-converted to regex on load. |
+
+> **\* `pattern` or `glob` required.** At least one must be present. If both are provided, `pattern` is used as-is.
 
 **Known limitation:** Deny patterns intercept before `--yolo`/`mode=off` checks inside the original guard function, so `--yolo` does **not** bypass deny patterns. This will be addressed in a future Hermes core integration (v0.5.0).
 
@@ -132,9 +138,9 @@ All pattern types (block, allow, deny) support optional `enabled`, `group`, `pro
 - **`enabled`** (bool, default `true`) — Set `false` to temporarily disable a pattern without removing it
 - **`group`** (string) — Optional tag for categorization (e.g., `cloud`, `database`, `testing`)
 - **`protected`** (bool, default `false`) — If `true`, the pattern regex is integrity-checked across sessions
-- **`glob`** (string) — Original glob pattern, saved automatically when the pattern was created via `--glob`; shown in YAML for reference only
+- **`glob`** (string) — Original glob pattern, saved automatically when the pattern was created via `--glob`. If `pattern` is not present, the glob is converted to regex on config load.
 
-See each pattern type's field table above for full details.
+See each pattern type's field table above for full details. See [[CLI-Reference#Glob-Syntax]] for glob-to-regex conversion rules.
 
 ## Directory Config Loading
 
@@ -166,7 +172,7 @@ When the config path is a directory, CLI write commands behave differently:
 
 ## Config Integrity
 
-Starting in v0.3.0, the plugin tracks configuration integrity across sessions:
+The plugin tracks configuration integrity across sessions:
 
 - A **SHA-256 hash** of the full config YAML is stored in `~/.hermes/.custom-patterns-hash`. If the config changes between sessions, a `WARNING` is logged with old and new pattern counts.
 - **Protected patterns** (`protected: true`) have their individual regex hashed and tracked. If a protected pattern is **modified** or **removed**, a `CRITICAL` warning is logged at startup.
@@ -328,6 +334,8 @@ allow_patterns:
 | Invalid regex in pattern | Log WARNING for that pattern, skip it, load valid ones |
 | Block pattern matches but allow also matches | Allow wins — no prompt (allow wins over block) |
 | Deny pattern matches (and allow also matches) | Deny wins — blocked immediately (deny checked first) |
+| Glob with no pattern | Auto-converted to regex on config load |
+| Glob and pattern disagree | Warning emitted by `validate` command |
 | Config changed since last session | WARNING logged with old/new pattern counts |
 | Protected pattern missing/modified | CRITICAL warning logged |
 | Allow pattern shadows built-in pattern | WARNING logged with details |
