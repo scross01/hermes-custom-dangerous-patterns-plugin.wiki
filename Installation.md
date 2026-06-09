@@ -55,7 +55,7 @@ hermes custom-dangerous-patterns init --with-examples
 
 This creates `~/.hermes/custom-dangerous-patterns/` (a directory) with:
 - `00-test.yaml` — safe `[TEST]` patterns (all disabled)
-- `01-examples.yaml` — fully-enabled example patterns (only with `--with-examples`)
+- All bundled example files copied individually (`01-cloud.yaml`, `02-infra.yaml`, etc.) — fully-enabled example patterns (only with `--with-examples`)
 
 Without `--with-examples`, creates a minimal config directory with safe test patterns (all disabled).
 

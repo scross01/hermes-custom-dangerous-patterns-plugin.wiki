@@ -38,7 +38,7 @@ Shows which patterns match and the result: **DENY** (blocked immediately), **ALL
 Config is always created as a directory (`custom-dangerous-patterns/`).
 
 - Creates `~/.hermes/custom-dangerous-patterns/`
-- `--with-examples`: Include fully-enabled example patterns (saved as `01-examples.yaml`)
+- `--with-examples`: Copy all bundled example files individually (`01-cloud.yaml`, `02-infra.yaml`, etc.)
 - `-f, --force`: Overwrite existing config without prompting
 
 ```bash
@@ -50,7 +50,7 @@ hermes custom-dangerous-patterns init --force            # overwrite existing co
 Default starter files:
 
 - `00-test.yaml` — safe `[TEST]` patterns (all disabled)
-- `01-examples.yaml` — fully-enabled example patterns (only with `--with-examples`)
+- All bundled example files copied individually (`01-cloud.yaml`, `02-infra.yaml`, `03-tools.yaml`, `04-package-managers.yaml`) — fully-enabled (only with `--with-examples`)
 
 ## `enable / disable` — Toggle patterns
 
@@ -223,11 +223,17 @@ like `\becho\s+hello\b`.
 Regex meta-characters (`. ^ $ + [ ] \ | ( )`) are automatically escaped.
 Word boundaries (`\b`) are added at alphanumeric start/end positions.
 
+Additionally, when the first token starts with an alphanumeric character, a
+negative lookahead `(?!/)` is inserted after it to prevent the command name
+from matching directory components. For example, `aws **` matches
+`/opt/bin/aws --help` (the command name is a distinct token) but **not**
+`/opt/aws/command` (where `aws` is part of a directory path).
+
 ### Examples
 
 | Glob | Generated regex | What it matches |
 |---|---|---|
-| `echo hello` | `\becho\s+hello\b` | Exactly the two words |
+| `echo hello` | `\becho(?!/)\s+hello\b` | Exactly the two words. `(?!/)` prevents matching directory components like `/echo/hello`. |
 | `rm -rf /tmp/*` | `\brm\s+-rf\s+/tmp/\S+` | Trailing `*` matches one path component |
 | `docker ** rm` | `\bdocker\s+.*\s+rm\b` | `**` matches any arguments between `docker` and `rm` |
 | `docker * rm` | `\bdocker\s+\S+\s+rm\b` | `*` matches exactly ONE argument between `docker` and `rm` |

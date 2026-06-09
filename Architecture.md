@@ -114,8 +114,11 @@ hermes-custom-dangerous-patterns-plugin/
 ├── config.py            # YAML loading, validation, caching
 ├── patterns.py          # Pattern compilation and allow-pattern matching
 ├── examples/
-│   ├── 00-test.yaml     # Safe test patterns (all disabled)
-│   └── 01-examples.yaml # Example config with cloud/deployment patterns
+│   ├── 00-test.yaml              # Safe test patterns (all disabled)
+│   ├── 01-cloud.yaml             # Cloud CLI tools (aws, az, gcloud, vultr)
+│   ├── 02-infra.yaml             # Infrastructure as Code (opentofu, docker, podman)
+│   ├── 03-tools.yaml             # Backup, sync, network scanning, secrets
+│   └── 04-package-managers.yaml  # Package managers (brew, npm, pip, cargo, uv)
 ├── README.md            # User-facing documentation
 ├── AGENTS.md            # Developer guide
 ├── LICENSE              # MIT
