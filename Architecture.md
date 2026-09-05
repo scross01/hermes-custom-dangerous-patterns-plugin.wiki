@@ -24,11 +24,12 @@ Hermes startup:
      → compiles patterns
      → appends to DANGEROUS_PATTERNS / DANGEROUS_PATTERNS_COMPILED
      → runs integrity checks (SHA-256 hash, protected patterns)
-     → appends deny patterns wrapper to check_all_command_guards()
-     → patches terminal_tool._check_all_guards_impl (local alias)
-     → monkey-patches detect_dangerous_command() for allow patterns
-     → registers pre_tool_call hook for deny patterns
-     → checks for allow pattern shadowing
+      → appends deny patterns wrapper to check_all_command_guards()
+      → patches terminal_tool._check_all_guards_impl (local alias)
+      → monkey-patches detect_dangerous_command() for allow patterns
+      → patches detect_dangerous_command() for block logging (when no allow patterns)
+      → registers pre_tool_call hook for deny patterns
+      → checks for allow pattern shadowing
   3. Tool discovery → terminal_tool.py imports approval.py
   4. approval.py builds DANGEROUS_PATTERNS_COMPILED from DANGEROUS_PATTERNS
      (our patterns are already in the list)

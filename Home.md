@@ -80,7 +80,7 @@ Hermes, as an open-source local agent, sits in **Camp A** with a **light touch o
 ### What It Does Well
 
 - **First-class approval integration.** Custom patterns get the exact same treatment as built-in ones — same prompts, session persistence, permanent allowlist, gateway `/approve`/`/deny`, smart mode assessment.
-- **Deny patterns.** Block commands immediately without an approval prompt — checked after allow, before block patterns.
+- **Deny patterns.** Block commands immediately without an approval prompt — evaluated first in the main approval flow (before allow and block patterns). In the `pre_tool_call` hook, allow patterns are checked before deny patterns so the agent's blocked-tool handling works cleanly.
 - **Config integrity tracking.** SHA-256 hash of config persisted across sessions; changes log a WARNING with old/new pattern counts.
 - **Protected pattern tier.** Patterns with `protected: true` have their regex hashes tracked; removal or modification logs a CRITICAL warning at startup.
 - **Directory config loading.** Config path can be a directory of `*.yaml` files, merged alphabetically.

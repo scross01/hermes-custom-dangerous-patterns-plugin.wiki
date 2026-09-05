@@ -167,7 +167,9 @@ When the config path is a directory, CLI write commands behave differently:
 
 - **`enable` / `disable`** and **`add` (without `--target`)** write only the changed entries (delta) to `99-custom.yaml`, which sorts last in the merge order (highest precedence). User-created files (`10-cloud.yaml`, `20-database.yaml`) are never touched.
 - **`add --target <filename>`** writes directly to the specified file (skips the delta system). The file must have a `.yaml` extension and no path separators.
-- **`remove`** deletes entries directly from source YAML files using ruamel.yaml round-trip editing. Lines are removed — no disabled remnant is left behind. Protected patterns cannot be removed via CLI.
+- **`remove`** behavior depends on config mode:
+  - **Single-file mode:** calls `remove_entry_from_file()` to scan all YAML files and delete matching pattern entries at the YAML level. Lines are removed — no disabled remnant is left behind.
+  - **Directory mode:** removes the entry from the in-memory config and `save_config()` writes `enabled: false` to `99-custom.yaml` (delta). User-created source files are not modified.
 - To reset CLI-managed patterns, delete `99-custom.yaml` and restart Hermes.
 
 ## Config Integrity

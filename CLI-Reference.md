@@ -198,8 +198,14 @@ hermes custom-dangerous-patterns remove 7 --dry-run
 | `--dry-run` | Preview without deleting |
 
 Unlike `enable`/`disable` (which write delta entries to `99-custom.yaml`),
-**`remove` truly deletes the pattern** from the source YAML file — the
-lines are removed, no remnant written.
+**`remove`** deletes the pattern from the active config:
+
+- **Single-file mode:** edits the source YAML file directly using
+  `remove_entry_from_file()`. The entry is deleted from the file — no
+  `disabled: true` remnant is written.
+- **Directory mode:** removes the entry from the in-memory config and
+  `save_config()` writes `enabled: false` to `99-custom.yaml` (delta).
+  User-created source files are not modified.
 
 Protected patterns cannot be removed via CLI regardless of `--force` — edit the config file directly.
 
