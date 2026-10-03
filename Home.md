@@ -13,7 +13,7 @@
 
 ## The Problem
 
-Hermes Agent ships with ~47 hardcoded dangerous command patterns (`rm -rf`, `git reset --hard`, `docker stop`, etc.). These cover common Unix commands but leave a large surface area unprotected:
+Hermes Agent ships with over 100 built-in dangerous command patterns (`rm -rf`, `git reset --hard`, `docker stop`, etc.). These cover common Unix commands but leave a large surface area unprotected:
 
 - **Cloud CLI tools** (`vultr`, `gcloud`, `aws`, `az`, `oci`, `doctl`) — each with their own destructive subcommands
 - **IaC tools** (`terraform destroy`, `pulumi up`, `cdk deploy`)
@@ -80,19 +80,18 @@ Hermes, as an open-source local agent, sits in **Camp A** with a **light touch o
 ### What It Does Well
 
 - **First-class approval integration.** Custom patterns get the exact same treatment as built-in ones — same prompts, session persistence, permanent allowlist, gateway `/approve`/`/deny`, smart mode assessment.
-- **Deny patterns.** Block commands immediately without an approval prompt — evaluated first in the main approval flow (before allow and block patterns). In the `pre_tool_call` hook, allow patterns are checked before deny patterns so the agent's blocked-tool handling works cleanly.
+- **Deny patterns.** Block commands immediately without an approval prompt, and are checked first — before block patterns and before Hermes's own gates. Not bypassed by `--yolo` or `approvals.mode: off`.
 - **Config integrity tracking.** SHA-256 hash of config persisted across sessions; changes log a WARNING with old/new pattern counts.
 - **Protected pattern tier.** Patterns with `protected: true` have their regex hashes tracked; removal or modification logs a CRITICAL warning at startup.
 - **Directory config loading.** Config path can be a directory of `*.yaml` files, merged alphabetically.
-- **Allow shadowing detection.** Warns when an allow pattern could bypass a built-in dangerous pattern.
-- **Allow patterns.** Exempt read-only commands (e.g., `vultr instance list`) while still gating destructive ones. Allow wins over block.
+- **Built-in overlap disclosure.** Warns at startup for each block pattern that also matches a built-in dangerous pattern, because such matches defer to the built-in gate so only one prompt appears.
 - **Graceful degradation.** Bad config never crashes the agent — warnings are logged, invalid patterns are skipped.
-- **Hardline backstop.** Catastrophic commands (`rm -rf /`, `mkfs`, `dd` to raw device) are checked before anything else and cannot be bypassed by any allow pattern, including `.*`.
+- **No exemption feature.** Since 0.5.0 there is nothing in this config that can make a command run without approval. See [Migrating to 0.5.0](Migrating-to-0.5.0).
 - **CLI management.** Full `hermes custom-dangerous-patterns` CLI for listing, testing, enabling/disabling, adding/removing, and validating patterns without editing YAML directly.
 
 ### Honest Limitations
 
-- **The agent can modify the config.** If it has write access to `~/.hermes/custom-dangerous-patterns.yaml`, it can add `allow_patterns: [{pattern: '.*'}]` and exempt itself from all custom and built-in patterns (except hardline). This is a fundamental property of the local-agent trust model — not a bug.
+- **The agent can modify the config.** If it has write access to `~/.hermes/custom-dangerous-patterns.yaml`, it can delete or widen its own block and deny patterns. This is a fundamental property of the local-agent trust model — not a bug. Since 0.5.0 this is a *narrowing* risk only: the agent can remove protection but cannot manufacture an exemption, because no exemption feature exists. Treat the config as part of your security boundary — keep it read-only to the agent's user, or mount it read-only in containers.
 - **Regex has blind spots.** Obfuscated commands (`vultr$(echo) instance$(echo) delete`), multi-step attacks, and file-write tool calls bypass command-line pattern matching. No regex-based solution in any ecosystem fully solves this.
 - **No runtime reconfiguration.** Config is loaded once at startup. Mid-session edits require a restart. The CLI (`hermes custom-dangerous-patterns ...`) supports editing configs but a restart is still needed for changes to take effect.
 - **Import order dependency.** Patterns must be injected before `tools.approval` is imported. Hermes's normal load order handles this, but it's not verified at runtime.
@@ -116,13 +115,14 @@ This plugin is **complementary to**, not competitive with:
 
 **From Claude Code:** Transparency by default — showing what the agent is about to do in natural language before asking for approval. The plugin's descriptions serve this purpose but are static. Permission scoping (restricting writes to the working directory) is another idea Hermes could adopt with OS-level changes.
 
-**From Aider + CodeGate:** Middleware as a security layer. CodeGate sits between Aider and the LLM API, inspecting traffic. This is architecturally cleaner than monkey-patching internal functions. If Hermes ever adds a pre-execution hook that can veto commands, plugins could use it instead.
+**From Aider + CodeGate:** Middleware as a security layer. CodeGate sits between Aider and the LLM API, inspecting traffic, and is architecturally cleaner than patching internals — which is why 0.5.0 moved this plugin onto Hermes's public `pre_tool_call` hook instead of modifying core.
 
 ## Wiki Pages
 
 - [[Installation]] — Install, update, and enable the plugin
 - [[CLI-Reference]] — `hermes custom-dangerous-patterns` command reference
-- [[Configuration]] — YAML config format, patterns, allow patterns, evaluation order
+- [[Configuration]] — YAML config format, patterns, evaluation order
 - [[Architecture]] — How the plugin works internally, plugin structure, design decisions
+- [[Migrating-to-0.5.0]] — **Start here if you are upgrading**: what changed in 0.5.0, why, and how to update your config
 - [[Roadmap]] — Planned features and enhancements
 - [[Security-&-Risks]] — Agent self-modification, evaluation order, hardline backstop

@@ -7,17 +7,19 @@ All commands follow the `hermes custom-dangerous-patterns <verb>` pattern.
 ```bash
 hermes custom-dangerous-patterns list                    # all patterns
 hermes custom-dangerous-patterns list --type block       # block patterns only
-hermes custom-dangerous-patterns list --type allow       # allow patterns only
+hermes custom-dangerous-patterns list --type allow       # retired allow entries (inert, not enforced)
 hermes custom-dangerous-patterns list --type deny        # deny patterns only
 hermes custom-dangerous-patterns list --group cloud      # patterns in a group
 hermes custom-dangerous-patterns list --disabled         # only disabled patterns
 hermes custom-dangerous-patterns list --enabled          # only active patterns
 hermes custom-dangerous-patterns list --search aws       # search descriptions and patterns
-hermes custom-dangerous-patterns list --builtins         # include Hermes built-in patterns (snapshot)
+hermes custom-dangerous-patterns list --builtins         # include Hermes's built-in patterns
 ```
 
-> **Note:** `--builtins` uses a static snapshot of Hermes's built-in patterns
-> bundled at plugin install time. These may drift from Hermes core updates.
+> **Note:** `--builtins` reads Hermes's built-in patterns live from
+> `tools.approval_detection` at the moment you run it, so it always reflects your
+> current Hermes version. Run it inside Hermes; run elsewhere it reports that the
+> built-in list is unavailable rather than showing an empty list.
 
 ## `test <command>` — Verify patterns before running
 
@@ -29,7 +31,11 @@ hermes custom-dangerous-patterns test "vultr account info" --verbose
 hermes custom-dangerous-patterns test "git push --force" --skip-builtins
 ```
 
-Shows which patterns match and the result: **DENY** (blocked immediately), **ALLOW** (runs freely), **APPROVAL PROMPT** (interactive prompt), or **PASS** (no patterns matched).
+Shows which patterns match and the result: **DENY** (blocked immediately), **APPROVAL PROMPT** (interactive prompt), **PASS** (no patterns matched), or **UNKNOWN** (no custom match, but Hermes's built-in patterns could not be read).
+
+`UNKNOWN` is deliberately not `PASS`. Outside Hermes — or in any context where `tools.approval_detection` cannot be imported — the built-in table is unreadable, so "no patterns matched" would assert a check that never happened. Re-run inside Hermes for a real answer. (`--skip-builtins` still yields `PASS`, because that asks for a custom-patterns-only answer.)
+
+There is no **ALLOW** verdict: allow patterns were removed in 0.5.0 and are inert.
 
 `--verbose` shows full pattern regex and built-in matches. `--skip-builtins` omits Hermes's built-in patterns to focus on custom patterns.
 

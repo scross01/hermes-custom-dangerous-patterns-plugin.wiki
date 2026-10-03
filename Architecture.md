@@ -4,15 +4,18 @@
 
 The plugin registers on Hermes startup via `register(ctx)`. During registration, it:
 
-1. Reads config from `~/.hermes/custom-dangerous-patterns.yaml`, or falls back to `~/.hermes/custom-dangerous-patterns/` directory (configurable path via `HERMES_CUSTOM_PATTERNS_PATH` env var)
-2. Compiles each user-defined regex pattern
-3. Appends `(pattern, description)` tuples to `tools.approval.DANGEROUS_PATTERNS`
-4. Appends compiled regexes to `tools.approval.DANGEROUS_PATTERNS_COMPILED`
-5. Runs integrity checks: config SHA-256 hash comparison and protected pattern verification
-6. Monkey-patches `detect_dangerous_command()` to check allow patterns first
-7. Monkey-patches `check_all_command_guards()` to intercept deny patterns before the approval prompt
-8. Also patches `terminal_tool._check_all_guards_impl` (the local alias that terminal_tool.py actually calls)
-9. Registers a `pre_tool_call` hook to catch deny patterns BEFORE the terminal tool executes
+1. Resolves the config path (`HERMES_CUSTOM_PATTERNS_PATH`, else `~/.hermes/custom-dangerous-patterns/` directory or a single `.yaml` file)
+2. Reads and validates the YAML, running integrity checks (config SHA-256 hash, protected pattern verification)
+3. Compiles the block and deny regex patterns
+4. Emits a CRITICAL log if retired `allow_patterns` are present, and a WARNING for each block pattern that overlaps a built-in
+5. Registers exactly **one** `pre_tool_call` hook, which enforces every pattern
+6. Registers the `custom-dangerous-patterns` CLI command group
+
+**It modifies no Hermes internal.** No pattern table is written and no core
+function is rebound. Enforcement happens entirely through the public hook
+contract. Versions up to 0.4.x did inject into Hermes tables and rebind
+`tools.approval` functions; that was removed in 0.5.0 — see
+[Migrating to 0.5.0](Migrating-to-0.5.0) for why.
 
 ### Startup Sequence
 
@@ -20,22 +23,23 @@ The plugin registers on Hermes startup via `register(ctx)`. During registration,
 Hermes startup:
   1. cli.py / run_agent.py starts
   2. Plugin discovery → register(ctx) runs
-     → reads config (single file or directory)
-     → compiles patterns
-     → appends to DANGEROUS_PATTERNS / DANGEROUS_PATTERNS_COMPILED
-     → runs integrity checks (SHA-256 hash, protected patterns)
-      → appends deny patterns wrapper to check_all_command_guards()
-      → patches terminal_tool._check_all_guards_impl (local alias)
-      → monkey-patches detect_dangerous_command() for allow patterns
-      → patches detect_dangerous_command() for block logging (when no allow patterns)
-      → registers pre_tool_call hook for deny patterns
-      → checks for allow pattern shadowing
-  3. Tool discovery → terminal_tool.py imports approval.py
-  4. approval.py builds DANGEROUS_PATTERNS_COMPILED from DANGEROUS_PATTERNS
-     (our patterns are already in the list)
-  5. Agent runs → detect_dangerous_command() matches our patterns
-  6. Built-in approval flow handles once/session/always/deny
-```
+     → resolves the config path (env var → directory → single file)
+     → reads and validates config (SHA-256 integrity, protected patterns)
+     → compiles block and deny patterns
+     → warns about retired allow patterns and built-in overlap
+     → registers ONE pre_tool_call hook
+     → registers the CLI command group
+  3. Agent runs → a terminal tool call arrives
+  4. Hermes invokes the pre_tool_call hook with (tool_name, args)
+  5. The hook matches deny patterns, then block patterns, against the same
+     normalized command variants Hermes uses for its own patterns
+  6. The hook returns {"action": "block"} or {"action": "approve", "rule_key": ...}
+  7. Hermes's own approval gate handles once/session/always/deny and persists
+     the decision
+
+Note what is absent: there is no import-order dependency. Under 0.4.x the plugin
+had to register before `tools.approval` was imported, because it was mutating a
+table that module builds at import time. A hook has no such constraint.
 
 ### What It Looks Like in Practice
 
@@ -80,47 +84,61 @@ $ hermes chat
 (vultr account info — runs immediately, no prompt)
 ```
 
-The allow pattern `\bvultr\s+(account\s+info|instance\s+list|...\)\b` matches first, so the command is exempt even though `\bvultr\b` would trigger the block pattern.
-
 ## Evaluation Order
 
-The checks run in this exact order at runtime:
+The plugin's hook evaluates in this order on every `terminal` call:
 
-```
- 1. [Plugin]  Deny patterns (custom)        → BLOCKED immediately, no prompt
- 2. [Hermes]  Hardline check                → blocked unconditionally
- 3. [Hermes]  Sudo stdin guard              → blocked unconditionally
- 4. [Hermes]  Yolo / mode=off               → bypasses steps 5-7
- 5. [Plugin]  Allow patterns (custom)       → command runs, no prompt (allow wins over block)
- 6. detect_dangerous_command():
-    a. [Plugin]  Block patterns (custom)    → [o]nce/[s]ession/[a]lways/[d]eny
-    b. [Hermes]  Built-in patterns          → [o]nce/[s]ession/[a]lways/[d]eny
- 7. [Hermes]  Tirith security scan          → approval prompt if findings
-```
+| # | Check | Result |
+|---|-------|--------|
+| 1 | **Deny patterns** (custom) | `{"action": "block"}` — blocked immediately, no prompt |
+| 2 | **Block patterns** (custom), no built-in overlap | `{"action": "approve", "rule_key": ...}` — escalates to the approval gate |
+| 3 | **Block patterns**, also matching a built-in | nothing — deferred, so the built-in gate prompts once rather than twice |
+| 4 | No match | nothing — the command proceeds to Hermes's own guards |
+
+Deny is checked first because it is unconditional and promptless.
 
 ### Key rules
 
-- **Deny wins over allow.** Deny patterns are checked in step 1, before allow patterns (step 5) are evaluated. If a command matches a deny pattern, it is blocked before allow is even considered.
-- **Allow wins over block.** If a command matches both an allow pattern (step 5) and a block pattern (step 6a), allow wins and no prompt is shown.
-- **Deny bypasses yolo.** Deny patterns are checked in the outer wrapper (`check_all_command_guards`), before the yolo/mode=off bypass check (step 4). This means `--yolo` does not bypass deny patterns.
+- **Deny wins over block.** Deny is step 1, before block patterns are consulted.
+- **Deny bypasses yolo.** `{"action": "block"}` returns before the approval gate
+  is reached, so `--yolo` and `approvals.mode: off` do not bypass it. Block
+  patterns *are* bypassed by both, exactly as built-in patterns are.
+- **Overlapping block patterns defer rather than double-prompt.** Hermes presents
+  custom and built-in findings as a single prompt; escalating separately would
+  prompt twice, and `[o]nce` on the first would not satisfy the second. The cost
+  is that the built-in description is shown and granting `[a]lways` on it stops
+  the custom rule firing for that command class, so a required startup warning
+  discloses every overlap. See
+  [Migrating to 0.5.0](Migrating-to-0.5.0#behaviour-change-block-patterns-overlapping-built-ins).
 
-> **Note:** The `pre_tool_call` hook (registered for the `terminal` tool) checks allow patterns before deny patterns, reversing the main flow's order. This is hook-specific — allow wins over deny at the hook level only, ensuring the agent's blocked-tool handling works cleanly. In the main approval flow (the pipeline above), deny wins over allow.
+Once the hook returns `approve`, Hermes's built-in pipeline continues unchanged:
+hardline check, sudo-stdin guard, yolo / mode=off bypass, built-in pattern
+detection, and the Tirith security scan.
 
 ## Plugin Structure
 
 ```
 hermes-custom-dangerous-patterns-plugin/
 ├── plugin.yaml          # Hermes plugin manifest
-├── __init__.py          # register(ctx) — injects patterns, monkey-patches detection
+├── __init__.py          # register(ctx) — the single pre_tool_call enforcement hook
 ├── config.py            # YAML loading, validation, caching
-├── patterns.py          # Pattern compilation and allow-pattern matching
+├── patterns.py          # Pattern compilation and matching (read-only Hermes access)
+├── cli.py               # All `hermes custom-dangerous-patterns` subcommands
+├── display.py           # Rich/console rendering helpers
+├── logfile.py           # JSONL match log
+├── logs.py              # The `logs` subcommand
 ├── examples/
 │   ├── 00-test.yaml              # Safe test patterns (all disabled)
 │   ├── 01-cloud.yaml             # Cloud CLI tools (aws, az, gcloud, vultr)
 │   ├── 02-infra.yaml             # Infrastructure as Code (opentofu, docker, podman)
 │   ├── 03-tools.yaml             # Backup, sync, network scanning, secrets
-│   └── 04-package-managers.yaml  # Package managers (brew, npm, pip, cargo, uv)
-├── README.md            # User-facing documentation
+│   ├── 04-package-managers.yaml  # Package managers (brew, npm, pip, cargo, uv)
+│   ├── 05-git-write.yaml               # Git write operations (deny patterns)
+│   ├── 06-shell-repo-destruction.yaml  # Shell repo destruction (deny patterns)
+│   ├── 07-bypass-attempts.yaml         # Guard-bypass attempts (deny patterns)
+│   └── 08-force-push-and-destruction-explicit.yaml  # Force push, explicit
+├── README.md            # User-facing highlights
+├── CHANGELOG.md         # Release history
 ├── AGENTS.md            # Developer guide
 ├── LICENSE              # MIT
 └── .gitignore
@@ -130,9 +148,13 @@ hermes-custom-dangerous-patterns-plugin/
 
 | Module | Responsibility |
 |--------|---------------|
-| `__init__.py` | Plugin entry point. Calls `register(ctx)` to inject patterns, monkey-patch detection for allow patterns, monkey-patch `check_all_command_guards()` and `terminal_tool._check_all_guards_impl` for deny patterns, and register `pre_tool_call` hook for deny patterns. |
+| `__init__.py` | Plugin entry point. Builds one `pre_tool_call` hook enforcing deny and block patterns, plus the CLI registration. Imports no Hermes module at module scope. |
 | `config.py` | Loads and validates config from `~/.hermes/custom-dangerous-patterns.yaml` or falls back to `~/.hermes/custom-dangerous-patterns/` directory. Supports `HERMES_CUSTOM_PATTERNS_PATH` env var override. Caches result per-process. Runs integrity checks (SHA-256 hash, protected patterns) at load. |
-| `patterns.py` | Compiles raw config patterns into `(compiled_regex, description)` tuples. Provides `is_allow_pattern()` and `is_deny_pattern()` for the monkey-patches. |
+| `cli.py` | Builds the argparse tree for `register_cli()` and implements every `cmd_*` handler. `_get_builtin_patterns()` returns `list | None`, where `None` means Hermes's table was unreadable -- not the same as an empty list. |
+| `display.py` | Console rendering helpers shared by the CLI commands. |
+| `logfile.py` | Writes and rotates the JSONL match log. Each entry carries `command`, `match_type`, `pattern_description`, `pattern_regex`, and `deferred`. |
+| `logs.py` | Implements the `logs` subcommand: level/date filtering, limit, follow. |
+| `patterns.py` | Compiles raw config patterns into `(compiled_regex, description)` tuples. `find_block_match()` / `find_deny_match()` match against Hermes's own normalized command variants, so user rules are as evasion-resistant as built-in ones. Reads Hermes tables **read-only** for the overlap report and for the CLI's built-ins view. |
 
 ## Key Design Decisions
 
@@ -145,20 +167,30 @@ from config import load_config    # fails — Python can't find top-level module
 
 Hermes loads plugins as `hermes_plugins.<slug>` packages. Absolute imports against plugin-local modules will raise `ModuleNotFoundError`.
 
-### 2. Monkey-Patch for Allow Patterns (Justified)
+### 2. One hook for everything
 
-The built-in `detect_dangerous_command()` doesn't have an allow-pattern concept. Without the monkey-patch, the plugin could inject block patterns but couldn't exempt commands from them. The alternative — registering an approval hook — wouldn't work because:
+Deny patterns previously needed the `pre_tool_call` hook because they had to
+short-circuit *before* the terminal tool ran — otherwise the agent treated the
+denial as a regular tool error and the TUI hung. Block patterns went the other
+way, through the injected pattern tables, so they could reach the approval
+prompt.
 
-1. `pre_approval_request` is observer-only (return values ignored)
-2. By the time the hook fires, the command is already flagged as dangerous
+0.5.0 puts both in the same hook. Deny returns `block`, block returns `approve`.
+One registration, one code path, no import-order dependency, and no Hermes
+internals touched.
 
-The monkey-patch is clean: it wraps the original, checks allow patterns first, and falls through to the original for everything else.
+The hook fires only for the `terminal` tool; every other tool returns `None`
+after two cheap checks.
 
-### 3. Pre-Tool-Call Hook for Deny Patterns
+### 3. Allow patterns were removed, not reimplemented
 
-The plugin registers a `pre_tool_call` hook when deny patterns are active. This catches deny-pattern commands BEFORE the terminal tool executes, so the agent's blocked-tool handling kicks in (skip execution, return block message to LLM). Without this, deny patterns were checked inside the terminal tool and the agent treated the result as a regular error, causing the TUI to hang.
-
-The hook only fires for `terminal` tool calls. In this hook specifically, allow patterns are checked before deny patterns (so allow wins over deny at the hook level). This differs from the main `check_all_command_guards` flow where deny is checked first — see [Evaluation Order](#evaluation-order) for the full pipeline.
+No supported Hermes surface can express "do not apply a gate" — `pre_tool_call`
+only adds gates, the approval hooks are observer-only, and `command_allowlist`
+matches exact text or globs rather than regex. Supporting exemptions would have
+required keeping the monkey-patch forever, so the feature was removed rather than
+kept on a forbidden surface. The full reasoning, the migration steps, and the
+`command_allowlist` replacement are in
+[Migrating to 0.5.0](Migrating-to-0.5.0#why-allow-patterns-were-removed-rather-than-deferred).
 
 ### 4. Graceful Degradation
 
@@ -172,13 +204,13 @@ The module-level `_config_cache` in `config.py` avoids re-reading and re-validat
 
 ## Approval Mechanism (Code-Level Detail)
 
-The plugin's injected patterns participate in Hermes's existing approval system. There is no custom persistence logic — it's all handled by `tools/approval.py`:
+Custom block patterns participate in Hermes's existing approval system. There is no custom persistence logic — it's all handled by `tools/approval.py`:
 
 ### Session Storage
 
 `_session_approved: dict[str, set]`:
 - Keyed by `session_key` (derived from gateway session or CLI process)
-- Each key maps to a `set` of `pattern_key` strings (the human-readable description)
+- Each key maps to a `set` of `pattern_key` strings
 - Populated by `approve_session()` when user chooses `[s]ession`
 - Lives only in process memory — cleared when the session ends
 - Thread-safe via `_lock`
@@ -190,16 +222,23 @@ The plugin's injected patterns participate in Hermes's existing approval system.
 - Populated by `approve_permanent()` when user chooses `[a]lways`
 - Persisted to `~/.hermes/config.yaml` under `command_allowlist: [...]`
 - Reloaded at startup
-- Survives restarts; entries are keyed by `pattern_key` (description string)
+- Survives restarts; entries are keyed by `pattern_key`
 
 ### Pattern Key Mechanics
 
 ```python
-# When user approves "vultr instance delete":
-# pattern_key = "Vultr destructive instance/snapshot command"  (the description)
-# This key is stored in _session_approved[session_key] and/or _permanent_approved
-# Future calls to detect_dangerous_command for the same pattern return the same key
+# A custom block pattern escalated by the plugin:
+#   rule_key   = "cdp:<sha256(pattern)[:12]>"      # from the REGEX, not the label
+#   pattern_key = f"plugin_rule:{rule_key}"        # namespaced by Hermes
+# Stored in _session_approved[session_key] and/or _permanent_approved, and
+# persisted to command_allowlist as "plugin_rule:cdp:<hash>" on [a]lways.
 ```
+
+The key is derived from the regex because the two obvious alternatives are both
+broken: omitting it collapses every custom rule on the `terminal` tool into
+`plugin_rule:terminal`, and deriving it from the description means editing a
+label in YAML silently discards the user's permanent approval. See
+[Migrating to 0.5.0](Migrating-to-0.5.0#behaviour-change-approval-keys-are-derived-from-the-regex).
 
 ### Plugin Hooks
 
@@ -217,21 +256,29 @@ These are observer-only — return values are ignored; plugins cannot veto.
 |------|---------------|
 | Config loading | Valid YAML, invalid YAML, missing file, wrong types |
 | Pattern compilation | Valid regex, invalid regex (logged and skipped), edge cases |
-| Allow pattern matching | Match, no match, overlapping with block patterns |
-| Monkey-patch correctness | Allow pattern exempts command, block pattern triggers |
+| Normalization parity | User rules match shell-spliced forms the built-in gate catches |
+| Rule-key stability | A description edit does not change the approval key |
+| Overlap detection | A block pattern matching a built-in defers to the built-in gate |
 
 ### Integration Tests
 
 | Test | What It Covers |
 |------|---------------|
-| `DANGEROUS_PATTERNS` injection | Mock the list, verify custom patterns are appended at `register()` |
-| `detect_dangerous_command` monkey-patch | Mock the function, verify allow patterns suppress detection |
-| Approval flow trigger | Verify unmatched commands still hit the approval prompt |
+| Hook contract | The registered hook returns `block` / `approve` / `None` as specified |
+| Non-terminal tools | The hook returns `None` and does no work |
+| Malformed args | Empty, missing, and non-string `command` return `None` rather than raising |
+| Core-surface guard | `tests/test_core_surface.py` fails on table writes and rebinds |
+
+The last row matters most. `hermes plugins validate` detects core **rebinds** but
+not core **table writes** — a probe plugin doing
+`DANGEROUS_PATTERNS.append(...)` passes with zero findings — so the repository
+carries its own AST scan with meta-tests proving the scan fires on known-bad
+snippets. See [Migrating to 0.5.0](Migrating-to-0.5.0#why-it-had-to-change).
 
 ### Manual Test Procedure
 
 1. Install plugin, create config with a `vultr` block pattern
-2. `hermes chat` → ask to run `vultr instance list` → should run without prompt (allow pattern)
+2. `hermes custom-dangerous-patterns test 'vultr instance delete'` → reports the matching block pattern through the same matcher the hook uses
 3. `hermes chat` → ask to run `vultr instance delete` → should prompt for approval
 4. Approve with "session" → run again → should be auto-approved
 5. Test gateway: send command via Telegram → should get `/approve` prompt
@@ -263,20 +310,19 @@ These are deliberately safe: file operations scoped to `/tmp/`, database operati
 
 | Scenario | Behavior |
 |----------|----------|
-| Config file missing | Plugin loads silently, no patterns injected, log message at INFO |
+| Config file missing | Plugin loads silently, no patterns enforced, log message at INFO |
 | Config file invalid YAML | Log WARNING, plugin loads with empty pattern list |
 | Invalid regex in pattern | Log WARNING for that pattern, skip it, load valid ones |
-| Block pattern matches but allow also matches | Allow wins — no prompt (allow wins over block) |
-| Deny pattern matches (and allow also matches) | Deny wins — blocked immediately, no prompt (deny wins over allow in main flow) |
 | Config changed since last session | WARNING logged with old/new pattern counts |
 | Protected pattern missing/modified | CRITICAL warning logged at startup |
-| Allow pattern shadows built-in pattern | WARNING logged with details |
+| Retired `allow_patterns` present | CRITICAL warning logged; entries reported as inert by `list`/`info`/`validate` |
+| Block pattern overlaps a built-in | WARNING naming both descriptions; matches defer to the built-in gate |
+| Bare headless run (no unattended marker set) | Custom block patterns are blocked; built-in patterns auto-approve. Every other context behaves identically to built-ins. |
 | `--yolo` mode | Block patterns (custom + built-in) bypassed. Deny patterns still block — caught by `pre_tool_call` hook before terminal tool executes. |
 | `approvals.mode: off` | Block patterns bypassed. Deny patterns still block — caught by `pre_tool_call` hook before terminal tool executes. |
 | `approvals.mode: smart` | Custom patterns assessed by auxiliary LLM |
 | Cron session + `cron_mode: deny` | Custom patterns blocked in cron |
 | Container backend (docker, etc.) | All approval checks skipped (container is sandboxed) |
 | `command_allowlist` "always" choice | Persisted to config.yaml — survives restarts |
-| Plugin loads after approval.py | Patterns not injected (import order dependency — plugins load before tools) |
-| Deny pattern + TUI | `pre_tool_call` hook blocks before terminal tool executes — agent handles cleanly |
-| Deny pattern + gateway | `pre_tool_call` hook blocks — gateway returns block message to chat platform |
+| Deny pattern + TUI | The hook blocks before the terminal tool executes — agent handles cleanly |
+| Deny pattern + gateway | The hook blocks — gateway returns the block message to the chat platform |

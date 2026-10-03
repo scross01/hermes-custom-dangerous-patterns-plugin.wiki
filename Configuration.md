@@ -80,28 +80,44 @@ patterns:
 
 > **\* `pattern` or `glob` required.** At least one must be present. If both are provided, `pattern` is used as-is. If only `glob` is present, the regex is auto-generated during config validation.
 
-## Allow Patterns
+## Allow Patterns (removed in 0.5.0)
 
-Exempt specific commands from approval, even if they match a block pattern:
+Allow patterns exempted a command from **all** dangerous-command detection. They
+were removed because no supported Hermes surface can express "do not apply a
+gate":
 
-```yaml
-allow_patterns:
-  - pattern: '\bvultr\s+(account\s+info|instance\s+list)\b'
-    description: 'Read-only Vultr commands'
-    enabled: true
-    group: cloud
+- `pre_tool_call` can only **add** a gate (`approve` / `block` / `modify`)
+- `pre_approval_request` and `post_approval_response` are observer-only; their
+  return values are ignored
+- Hermes's `command_allowlist` matches exact command text or shell globs, not
+  regex
+
+Any `allow_patterns` still in your config are **inert**. They load, so `list`,
+`info`, and `validate` can report and delete them, but nothing is enforced.
+Nothing is auto-deleted from your config.
+
+```sh
+# See them
+hermes custom-dangerous-patterns list --type allow
+
+# Remove them (choose from the list output)
+hermes custom-dangerous-patterns remove --type allow <index>
 ```
 
-| Field | Required | Description |
-|-------|----------|-------------|
-| `pattern` | Yes* | Python regex (same flags as block patterns). Can be omitted if `glob` is provided — auto-generated from glob. |
-| `description` | No | Documentation-only label |
-| `enabled` | No | Boolean (default `true`). Set `false` to temporarily disable |
-| `group` | No | Optional string tag for categorization |
-| `protected` | No | Boolean (default `false`). If `true`, integrity-checked across sessions |
-| `glob` | No | Original glob pattern. If `pattern` is absent, auto-converted to regex on load. |
+For a command that should never prompt, use Hermes's own `command_allowlist` in
+`config.yaml` — exact command text, or a shell glob:
 
-> **\* `pattern` or `glob` required.** At least one must be present. If both are provided, `pattern` is used as-is.
+```yaml
+command_allowlist:
+  - 'vultr account info'
+  - 'vultr instance list *'
+```
+
+That is the supported mechanism. It is per-command rather than per-regex, and it
+cannot be widened by a regex an agent could edit.
+
+See [Migrating to 0.5.0](Migrating-to-0.5.0#why-allow-patterns-were-removed-rather-than-deferred)
+for the full reasoning.
 
 ## Deny Patterns
 
@@ -146,7 +162,9 @@ See each pattern type's field table above for full details. See [[CLI-Reference#
 
 Instead of a single file, you can use a **directory**. The plugin loads all `*.yaml` files in alphabetical order and merges them:
 
-- Lists (`patterns`, `allow_patterns`, `deny_patterns`) are **extended** (appended)
+- Lists (`patterns`, `allow_patterns`, `deny_patterns`) are **extended** (appended).
+  `allow_patterns` is retired: it still loads so `list`/`remove`/`enable` can
+  report and delete it, but nothing is enforced.
 - Scalars override previous values
 
 This is useful for splitting configs by tool or team:
@@ -178,7 +196,7 @@ The plugin tracks configuration integrity across sessions:
 
 - A **SHA-256 hash** of the full config YAML is stored in `~/.hermes/.custom-patterns-hash`. If the config changes between sessions, a `WARNING` is logged with old and new pattern counts.
 - **Protected patterns** (`protected: true`) have their individual regex hashed and tracked. If a protected pattern is **modified** or **removed**, a `CRITICAL` warning is logged at startup.
-- **Allow shadowing detection** warns if an allow pattern could bypass a built-in dangerous pattern without a corresponding custom block pattern.
+- **Built-in overlap disclosure** warns at startup for each block pattern that also matches a built-in dangerous pattern, since those matches defer to the built-in gate.
 
 These checks are **detective, not preventive** — they log changes but do not prevent them.
 
@@ -198,30 +216,35 @@ Without `\b`, `\bvultr` would match any string containing "vultr" — including 
 
 ## Evaluation Order
 
-> **Note:** The runtime evaluation order differs because the deny-pattern wrapper runs *before* the original `check_all_command_guards()` function that contains the yolo/mode=off check. Deny patterns intercept `--yolo` and `mode=off` by design.
+> **Note:** Deny patterns are checked by the plugin's own hook, before Hermes's
+> recoverable approval layer, which is where the yolo / `mode=off` bypass lives.
+> That is why `--yolo` and `approvals.mode: off` do not bypass a deny match.
 
 Each check is tagged with its source:
 - `[Plugin]` — this plugin's custom checks
 - `[Hermes]` — Hermes Agent's built-in checks
 
+The plugin's hook evaluates on every `terminal` call, then Hermes's own
+pipeline continues unchanged:
+
 ```
  1. [Plugin]  Deny patterns (custom)        → BLOCKED immediately, no prompt
-               (wraps original check_all_command_guards)
- 2. [Hermes]  Hardline check                → blocked unconditionally
- 3. [Hermes]  Sudo stdin guard              → blocked unconditionally
- 4. [Hermes]  Yolo / mode=off               → bypasses steps 5-7
- 5. [Plugin]  Allow patterns (custom)       → command runs, no prompt (allow wins over block)
- 6. detect_dangerous_command():             — same approval prompt for both —
-    a. [Plugin]  Block patterns (custom)    → [o]nce/[s]ession/[a]lways/[d]eny
-    b. [Hermes]  Built-in patterns          → [o]nce/[s]ession/[a]lways/[d]eny
- 7. [Hermes]  Tirith security scan          → approval prompt if findings
+ 2. [Plugin]  Block patterns (custom)       → [o]nce/[s]ession/[a]lways/[d]eny
+ 3. [Plugin]  Block pattern also matching   → deferred to the built-in gate,
+               a built-in                      so only one prompt appears
+ 4. [Plugin]  No match                      → command proceeds
+
+ — Hermes's own pipeline then runs in its normal order: hardline check,
+   sudo-stdin guard, yolo / mode=off bypass, built-in pattern detection,
+   and the Tirith security scan.
 ```
 
 **Key rules:**
-- **Deny wins over allow.** Deny patterns are checked first (step 1). If a command matches a deny pattern, it is blocked before allow patterns are even evaluated.
-- **Allow wins over block.** If a command matches both an allow pattern (step 5) and a block pattern (step 6a), allow wins and no prompt is shown.
-- **Deny is immediate-block; block is approval-prompt.** Block patterns go through the `detect_dangerous_command()` approval flow. Deny patterns skip it entirely.
-- **Deny bypasses yolo.** Deny patterns are evaluated outside the original guard function, so `--yolo` does not bypass them.
+- **Deny wins over block.** Deny is checked first; a match is blocked before block patterns are consulted.
+- **There is no allow tier.** `allow_patterns` was removed in 0.5.0; nothing in this config can exempt a command.
+- **Deny is immediate-block; block is approval-prompt.** Block patterns escalate to Hermes's own approval gate. Deny patterns skip it entirely.
+- **Deny bypasses yolo.** A deny match returns `{"action": "block"}` before the approval gate is reached, so `--yolo` and `approvals.mode: off` do not bypass it. Block patterns *are* bypassed by both, exactly as built-in patterns are.
+- **Overlapping block patterns defer.** If a block pattern also matches a built-in, the built-in gate prompts instead. The built-in description is shown, and granting `always` on it stops the custom rule firing for that command class. A startup warning discloses every overlap.
 
 ## Full Example
 
@@ -298,33 +321,17 @@ patterns:
       - 'mongodump --drop --db production'
 
 # ── Allow patterns ────────────────────────────────────────────────
-# Commands matching these are EXEMPT from approval, even if they
-# also match a blocked pattern. Evaluated BEFORE block patterns.
-# Allow wins over block.
-
-allow_patterns:
-  # ── Read-only cloud commands (safe) ─────────────────────────────
-  - pattern: '\bvultr\s+(account\s+info|instance\s+list|dns\s+list|plan\s+list)\b'
-    description: 'Read-only Vultr commands'
-
-  - pattern: '\baws\s+(ec2\s+describe|s3\s+ls|s3\s+cp.*--dry-run|iam\s+list)\b'
-    description: 'AWS read-only commands'
-
-  - pattern: '\bterraform\s+(plan|state\s+list|output)\b'
-    description: 'Terraform read-only commands'
-
-  - pattern: '\boci\s+(compute\s+instance\s+list|network\s+vcn\s+list|database\s+db\s+system\s+list)\b'
-    description: 'Oracle Cloud read-only commands'
-
-  - pattern: '\bdoctl\s+(compute\s+droplet\s+list|kubernetes\s+cluster\s+list|databases\s+list)\b'
-    description: 'DigitalOcean read-only commands'
-
-  # ── Help and utility (safe) ─────────────────────────────────────
-  - pattern: '\b(vultr|gcloud|aws|terraform|kubectl|oci|doctl)\s+(-h|--help|help)\b'
-    description: 'Help flags are safe'
-
-  - pattern: '\b(vultr|gcloud|aws|terraform|oci|doctl)\s+completion\b'
-    description: 'Shell completion scripts are safe'
+# REMOVED in 0.5.0 — nothing below can exempt a command any more.
+# Existing entries still load and are reported as inert so you can
+# review and delete them:
+#   hermes custom-dangerous-patterns list --type allow
+#   hermes custom-dangerous-patterns remove --type allow <index>
+#
+# Commands that should never prompt belong in Hermes's own
+# command_allowlist in config.yaml, e.g.:
+#   command_allowlist:
+#     - 'vultr account info'
+#     - 'vultr instance list *'
 ```
 
 ## Edge Cases
@@ -334,7 +341,8 @@ allow_patterns:
 | Config file missing | Plugin loads silently, no patterns injected |
 | Config file invalid YAML | Log WARNING, plugin loads with empty pattern list |
 | Invalid regex in pattern | Log WARNING for that pattern, skip it, load valid ones |
-| Block pattern matches but allow also matches | Allow wins — no prompt (allow wins over block) |
+| Retired `allow_patterns` present | Reported as inert by `list`/`info`/`validate`; CRITICAL log at startup. `validate` still exits 0. |
+| Block pattern also matches a built-in | Deferred to the built-in gate so one prompt appears; disclosed by a startup warning |
 | Deny pattern matches (and allow also matches) | Deny wins — blocked immediately (deny checked first) |
 | Glob with no pattern | Auto-converted to regex on config load |
 | Glob and pattern disagree | Warning emitted by `validate` command |
