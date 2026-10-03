@@ -1,5 +1,3 @@
-# Installation
-
 ## Recommended: Install via Hermes CLI
 
 ```bash
@@ -137,15 +135,14 @@ hermes plugins enable custom-dangerous-patterns
    hermes custom-dangerous-patterns validate
    ```
 
-### Allow Patterns Not Working
+### Allow Patterns (removed in 0.5.0)
 
-Allow patterns are checked **before** block patterns. If a command matches both, the allow wins. Test your pattern matching:
+There is nothing to debug: allow patterns no longer exist. Entries still in your config load as **inert** — they exempt nothing — and are reported at startup and by `list --type allow`. Remove them with
+`hermes custom-dangerous-patterns remove --type allow <index>`.
 
-```bash
-hermes custom-dangerous-patterns test "vultr account info" --verbose
-```
+For a command that should never prompt, use Hermes's own `command_allowlist` in `config.yaml` (exact command text, or a glob such as `vultr instance list *`).
 
-The `--verbose` output shows which patterns matched and the result.
+See [Migrating to 0.5.0](Migrating-to-0.5.0).
 
 ### Config File Not Found
 

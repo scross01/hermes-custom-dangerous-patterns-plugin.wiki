@@ -1,5 +1,3 @@
-# CLI Reference
-
 All commands follow the `hermes custom-dangerous-patterns <verb>` pattern.
 
 ## `list` — Show your patterns

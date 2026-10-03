@@ -1,5 +1,3 @@
-# Architecture
-
 ## How It Works
 
 The plugin registers on Hermes startup via `register(ctx)`. During registration, it:
@@ -74,14 +72,6 @@ Reply with /approve or /deny
 
 User: /approve
 ✓ Approved for this session.
-```
-
-#### Allow Pattern: Read-Only Commands Bypass Approval
-
-```
-$ hermes chat
-> Show my Vultr account info
-(vultr account info — runs immediately, no prompt)
 ```
 
 ## Evaluation Order

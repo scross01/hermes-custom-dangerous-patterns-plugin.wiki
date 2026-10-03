@@ -1,5 +1,3 @@
-# Hermes Agent - Custom Dangerous Patterns plugin
-
 > **⚠️ USE AT YOUR OWN RISK**
 >
 > This plugin is in **early development** and has not been rigorously tested
@@ -94,7 +92,6 @@ Hermes, as an open-source local agent, sits in **Camp A** with a **light touch o
 - **The agent can modify the config.** If it has write access to `~/.hermes/custom-dangerous-patterns.yaml`, it can delete or widen its own block and deny patterns. This is a fundamental property of the local-agent trust model — not a bug. Since 0.5.0 this is a *narrowing* risk only: the agent can remove protection but cannot manufacture an exemption, because no exemption feature exists. Treat the config as part of your security boundary — keep it read-only to the agent's user, or mount it read-only in containers.
 - **Regex has blind spots.** Obfuscated commands (`vultr$(echo) instance$(echo) delete`), multi-step attacks, and file-write tool calls bypass command-line pattern matching. No regex-based solution in any ecosystem fully solves this.
 - **No runtime reconfiguration.** Config is loaded once at startup. Mid-session edits require a restart. The CLI (`hermes custom-dangerous-patterns ...`) supports editing configs but a restart is still needed for changes to take effect.
-- **Import order dependency.** Patterns must be injected before `tools.approval` is imported. Hermes's normal load order handles this, but it's not verified at runtime.
 
 See [[Security-&-Risks]] for the full self-modification analysis and optional hardening steps.
 

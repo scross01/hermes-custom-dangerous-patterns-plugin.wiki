@@ -1,5 +1,3 @@
-# Migrating to 0.5.0
-
 **0.5.0 is a breaking release.** The plugin stopped modifying Hermes internals,
 and one configuration section (`allow_patterns`) was removed outright. Read this
 page before upgrading if you have an existing config.

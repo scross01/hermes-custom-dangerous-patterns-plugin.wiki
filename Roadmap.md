@@ -1,5 +1,3 @@
-# Roadmap
-
 ## v0.4.0 — Power Features
 
 | Item | Priority | Description |

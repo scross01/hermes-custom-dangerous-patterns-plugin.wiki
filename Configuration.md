@@ -1,5 +1,3 @@
-# Configuration
-
 ## Config Location
 
 **Directory (preferred):**
@@ -121,7 +119,7 @@ for the full reasoning.
 
 ## Deny Patterns
 
-Commands matching deny patterns are **blocked immediately without an approval prompt**. They are checked **before** allow and block patterns — deny wraps the original guard function and intercepts first. Useful for commands that should *never* be run without manual config changes.
+Commands matching deny patterns are **blocked immediately without an approval prompt**. They are checked **before** block patterns, from the same `pre_tool_call` hook, and cannot be bypassed by `--yolo` or `approvals.mode: off`. Useful for commands that should *never* be run without manual config changes.
 
 ```yaml
 deny_patterns:
@@ -145,11 +143,11 @@ deny_patterns:
 
 > **\* `pattern` or `glob` required.** At least one must be present. If both are provided, `pattern` is used as-is.
 
-**Known limitation:** Deny patterns intercept before `--yolo`/`mode=off` checks inside the original guard function, so `--yolo` does **not** bypass deny patterns. This will be addressed in a future Hermes core integration (v0.5.0).
+**Not bypassable:** `--yolo` and `approvals.mode: off` skip block patterns — custom and built-in alike — but **not** deny patterns. The deny check runs in the plugin's `pre_tool_call` hook, which returns `{"action": "block"}` before Hermes's approval layer is reached.
 
 ## Additional Pattern Fields
 
-All pattern types (block, allow, deny) support optional `enabled`, `group`, `protected`, and `glob` fields.
+Both pattern types (block, deny) support optional `enabled`, `group`, `protected`, and `glob` fields.
 
 - **`enabled`** (bool, default `true`) — Set `false` to temporarily disable a pattern without removing it
 - **`group`** (string) — Optional tag for categorization (e.g., `cloud`, `database`, `testing`)
@@ -338,7 +336,7 @@ patterns:
 
 | Scenario | Behavior |
 |----------|----------|
-| Config file missing | Plugin loads silently, no patterns injected |
+| Config file missing | Plugin loads silently, no patterns enforced |
 | Config file invalid YAML | Log WARNING, plugin loads with empty pattern list |
 | Invalid regex in pattern | Log WARNING for that pattern, skip it, load valid ones |
 | Retired `allow_patterns` present | Reported as inert by `list`/`info`/`validate`; CRITICAL log at startup. `validate` still exits 0. |
@@ -348,9 +346,8 @@ patterns:
 | Glob and pattern disagree | Warning emitted by `validate` command |
 | Config changed since last session | WARNING logged with old/new pattern counts |
 | Protected pattern missing/modified | CRITICAL warning logged |
-| Allow pattern shadows built-in pattern | WARNING logged with details |
-| `--yolo` mode | Block patterns (custom + built-in) bypassed. Deny patterns still block — checked outside the original guard function. |
-| `approvals.mode: off` | Block patterns bypassed. Deny patterns still block — checked outside the original guard function. |
+| `--yolo` mode | Block patterns (custom + built-in) bypassed. Deny patterns still block. |
+| `approvals.mode: off` | Block patterns bypassed. Deny patterns still block. |
 | `approvals.mode: smart` | Custom patterns assessed by auxiliary LLM |
 | Cron session + `cron_mode: deny` | Custom patterns blocked in cron |
 | Container backend (docker, etc.) | All approval checks skipped (sandboxed) |

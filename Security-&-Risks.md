@@ -1,5 +1,3 @@
-# Security & Risks
-
 ## ⚠️ Experimental Warning
 
 This plugin is in **early development** and has not been rigorously tested
